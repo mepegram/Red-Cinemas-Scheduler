@@ -1,0 +1,2372 @@
+import { DragEvent, FormEvent, useEffect, useState } from "react";
+import { ApiRequestError, apiRequest } from "./lib/api";
+
+type Position = { id: number; name: string; active: boolean };
+type Employee = {
+  id: number;
+  first_name: string;
+  last_name: string;
+  active: boolean;
+  positions: Position[];
+};
+type Shift = {
+  id: number;
+  employee_profile_id: number | null;
+  employee_name: string;
+  position_id: number;
+  position_name: string;
+  starts_at: string;
+  ends_at: string;
+  availability_warning: boolean;
+};
+type Schedule = {
+  id: number;
+  week_start: string;
+  status: "DRAFT" | "PUBLISHED";
+  shifts: Shift[];
+};
+type TimeOffRequest = {
+  id: number;
+  employee_profile_id: number;
+  employee_name: string;
+  start_date: string;
+  end_date: string;
+  note: string | null;
+  status: "pending" | "approved" | "denied";
+};
+type ShiftTrade = {
+  id: number;
+  kind: "offer" | "swap";
+  status: "open" | "pending_manager" | "approved" | "denied" | "declined" | "cancelled";
+  shift_id: number;
+  requester_name: string;
+  position_name: string;
+  starts_at: string;
+  ends_at: string;
+  week_start: string;
+  trade_shift_id: number | null;
+  trade_employee_name: string | null;
+  trade_starts_at: string | null;
+  trade_ends_at: string | null;
+  accepted_by_name: string | null;
+  created_at: string;
+  can_respond: boolean;
+  can_cancel: boolean;
+};
+type TradeShiftOption = {
+  id: number;
+  position_name: string;
+  starts_at: string;
+  ends_at: string;
+  week_start: string;
+};
+type OpenShift = {
+  id: number;
+  position_name: string;
+  starts_at: string;
+  ends_at: string;
+  week_start: string;
+  request_status: string | null;
+};
+type OpenShiftRequest = {
+  id: number;
+  shift_id: number;
+  employee_profile_id: number;
+  employee_name: string;
+  position_name: string;
+  starts_at: string;
+  ends_at: string;
+  week_start: string;
+  status: string;
+  created_at: string;
+  availability_warning: boolean;
+};
+type CalendarDay = {
+  service_date: string;
+  is_closed: boolean;
+  opens_at: string | null;
+  closes_at: string | null;
+  is_override: boolean;
+  holiday_name: string | null;
+};
+type OperatingHoursRule = {
+  weekday: number;
+  is_closed: boolean;
+  opens_at: string | null;
+  closes_at: string | null;
+};
+type OperatingHoursWeekDay = {
+  service_date: string;
+  is_override: boolean;
+  is_closed: boolean;
+  opens_at: string | null;
+  closes_at: string | null;
+};
+type Holiday = {
+  id: number;
+  holiday_date: string;
+  name: string;
+  is_default: boolean;
+};
+type AvailabilityRule = {
+  weekday: number;
+  available: boolean;
+  start_time: string | null;
+  end_time: string | null;
+};
+type EmployeeScheduleShift = {
+  id: number;
+  position_name: string;
+  starts_at: string;
+  ends_at: string;
+  coworkers: Array<{
+    employee_name: string;
+    position_name: string;
+    starts_at: string;
+    ends_at: string;
+  }>;
+};
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const pad = (value: number) => String(value).padStart(2, "0");
+
+function dateString(date: Date): string {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function dateFromString(value: string): Date {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function sundayOf(date: Date): string {
+  const sunday = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  sunday.setDate(sunday.getDate() - sunday.getDay());
+  return dateString(sunday);
+}
+
+function addDays(value: string, days: number): string {
+  const date = dateFromString(value);
+  date.setDate(date.getDate() + days);
+  return dateString(date);
+}
+
+function localDateTimeInput(value: string): string {
+  const date = new Date(value);
+  return `${dateString(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function displayTime(value: string): string {
+  return new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function displayDate(value: string): string {
+  return dateFromString(value).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+}
+
+function weekDays(weekStart: string): string[] {
+  return Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
+}
+
+function weekRange(weekStart: string): string {
+  const start = dateFromString(weekStart);
+  const end = dateFromString(addDays(weekStart, 6));
+  const sameYear = start.getFullYear() === end.getFullYear();
+  const startLabel = start.toLocaleDateString([], { month: "short", day: "numeric" });
+  const endLabel = end.toLocaleDateString([], {
+    month: sameYear ? undefined : "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  return `${startLabel} – ${endLabel}`;
+}
+
+function monthBounds(value: string): { start: string; end: string } {
+  const date = dateFromString(value);
+  const start = new Date(date.getFullYear(), date.getMonth(), 1);
+  const end = new Date(date.getFullYear(), date.getMonth() + 1, 0);
+  return { start: dateString(start), end: dateString(end) };
+}
+
+function monthGridDates(value: string): string[] {
+  const { start, end } = monthBounds(value);
+  const first = sundayOf(dateFromString(start));
+  const last = addDays(sundayOf(dateFromString(end)), 6);
+  const days: string[] = [];
+  for (let day = first; day <= last; day = addDays(day, 1)) days.push(day);
+  return days;
+}
+
+function monthGridBounds(value: string): { start: string; end: string } {
+  const days = monthGridDates(value);
+  return { start: days[0], end: days[days.length - 1] };
+}
+
+function monthLabel(value: string): string {
+  return dateFromString(value).toLocaleDateString([], { month: "long", year: "numeric" });
+}
+
+function displayOperatingTime(value: string | null): string {
+  if (!value) return "";
+  const [hour, minute] = value.split(":").map(Number);
+  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function shiftDurationHours(startsAt: string, endsAt: string): number {
+  return (new Date(endsAt).getTime() - new Date(startsAt).getTime()) / 3600000;
+}
+
+function displayRosterTime(value: string): string {
+  return displayTime(value).replace(" AM", "a").replace(" PM", "p");
+}
+
+function shiftCardColors(positionName: string, availabilityWarning: boolean, isOpen: boolean): string {
+  if (availabilityWarning) return "border-amber-400 bg-amber-100 text-amber-950";
+  if (isOpen) return "border-amber-400 bg-amber-100 text-amber-950";
+  switch (positionName.toLowerCase()) {
+    case "concessions":
+      return "border-cyan-500 bg-cyan-100 text-cyan-950";
+    case "ushers":
+      return "border-violet-400 bg-violet-100 text-violet-950";
+    case "manager":
+      return "border-orange-400 bg-orange-100 text-orange-950";
+    default:
+      return "border-red-300 bg-red-100 text-neutral-900";
+  }
+}
+
+function OperatingHoursWeekEditor({
+  weekStart,
+  onClose,
+  onSaved,
+}: {
+  weekStart: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [days, setDays] = useState<OperatingHoursWeekDay[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    apiRequest<{ week_start: string; days: OperatingHoursWeekDay[] }>(
+      `/api/operating-hours/week?week_start=${weekStart}`,
+    )
+      .then((result) => setDays(result.days))
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load this week's hours."))
+      .finally(() => setLoading(false));
+  }, [weekStart]);
+
+  function updateDay(serviceDate: string, patch: Partial<OperatingHoursWeekDay>) {
+    setDays((current) => current.map((day) =>
+      day.service_date === serviceDate ? { ...day, ...patch } : day,
+    ));
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest("/api/operating-hours/week", {
+        method: "PUT",
+        body: JSON.stringify({ week_start: weekStart, days }),
+      });
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save this week's hours.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4">
+      <section role="dialog" aria-modal="true" aria-labelledby="hours-heading" className="my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 id="hours-heading" className="text-xl font-bold">Operating hours · {weekRange(weekStart)}</h2>
+            <p className="mt-1 text-sm text-neutral-500">Use the regular weekly hours or set a one-week holiday/special-hours override.</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-md px-2 py-1 text-xl text-neutral-400 hover:bg-neutral-100">×</button>
+        </div>
+        {error && <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+        {loading ? <p className="py-8 text-center text-sm text-neutral-500">Loading hours...</p> : (
+          <form onSubmit={save} className="mt-5">
+            <div className="divide-y divide-neutral-100">
+              {days.map((day) => {
+                const weekday = dateFromString(day.service_date).getDay();
+                return (
+                  <div key={day.service_date} className="grid items-center gap-3 py-3 sm:grid-cols-[100px_150px_100px_1fr_1fr]">
+                    <div>
+                      <p className="font-semibold">{WEEKDAYS[weekday]}</p>
+                      <p className="text-xs text-neutral-500">{displayDate(day.service_date)}</p>
+                    </div>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={day.is_override} onChange={(event) => updateDay(day.service_date, { is_override: event.target.checked })} className="accent-red-600" />
+                      Special hours
+                    </label>
+                    {day.is_override ? (
+                      <>
+                        <label className="flex items-center gap-2 text-sm">
+                          <input type="checkbox" checked={day.is_closed} onChange={(event) => updateDay(day.service_date, {
+                            is_closed: event.target.checked,
+                            opens_at: event.target.checked ? null : day.opens_at || "11:00",
+                            closes_at: event.target.checked ? null : day.closes_at || "21:00",
+                          })} className="accent-red-600" />
+                          Closed
+                        </label>
+                        {!day.is_closed && <>
+                          <label className="text-xs font-semibold text-neutral-500">Opens<input type="time" required value={day.opens_at?.slice(0, 5) || ""} onChange={(event) => updateDay(day.service_date, { opens_at: event.target.value })} className="mt-1 block w-full rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
+                          <label className="text-xs font-semibold text-neutral-500">Closes<input type="time" required value={day.closes_at?.slice(0, 5) || ""} onChange={(event) => updateDay(day.service_date, { closes_at: event.target.value })} className="mt-1 block w-full rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
+                        </>}
+                      </>
+                    ) : (
+                      <p className="text-sm text-neutral-500 sm:col-span-2">{day.is_closed ? "Regular hours: Closed" : `Regular hours: ${displayOperatingTime(day.opens_at)}–${displayOperatingTime(day.closes_at)}`}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="mt-5 flex justify-end gap-2 border-t border-neutral-100 pt-4">
+              <button type="button" onClick={onClose} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-neutral-600 hover:bg-neutral-100">Cancel</button>
+              <button disabled={busy || loading} className="rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Saving..." : "Save hours"}</button>
+            </div>
+          </form>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function ManagerShiftEditor({
+  employees,
+  shift,
+  weekStart,
+  formError,
+  onSave,
+  onCancel,
+}: {
+  employees: Employee[];
+  shift: Shift | null;
+  weekStart: string;
+  formError: string;
+  onSave: (draft: {
+    employee_profile_id: number | null;
+    position_id: number;
+    starts_at: string;
+    ends_at: string;
+  }) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [employeeId, setEmployeeId] = useState(
+    shift ? (shift.employee_profile_id ? String(shift.employee_profile_id) : "open") : "",
+  );
+  const initialEmployee = employees.find((employee) => employee.id === Number(employeeId));
+  const [positionId, setPositionId] = useState(shift
+    ? String(shift.position_id)
+    : String(initialEmployee?.positions[0]?.id || ""));
+  const [busy, setBusy] = useState(false);
+  const selectedEmployee = employeeId && employeeId !== "open"
+    ? employees.find((employee) => employee.id === Number(employeeId))
+    : undefined;
+  const allPositions = Array.from(new Map(
+    employees.flatMap((employee) => employee.positions)
+      .filter((position) => position.active)
+      .map((position) => [position.id, position]),
+  ).values());
+  const availablePositions = selectedEmployee
+    ? selectedEmployee.positions.filter((position) => position.active)
+    : employeeId === "open"
+      ? allPositions.filter((position) => position.name !== "Manager")
+      : [];
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    try {
+      await onSave({
+        employee_profile_id: form.get("employee_profile_id") === "open"
+          ? null
+          : Number(form.get("employee_profile_id")),
+        position_id: Number(form.get("position_id")),
+        starts_at: String(form.get("starts_at")),
+        ends_at: String(form.get("ends_at")),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4">
+      <section role="dialog" aria-modal="true" aria-labelledby="shift-heading" className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+        <div className="flex items-start justify-between">
+          <div>
+            <h2 id="shift-heading" className="text-xl font-bold">{shift ? "Edit shift" : "Add shift"}</h2>
+            <p className="mt-1 text-sm text-neutral-500">Assign an employee or post an open shift for a position and time.</p>
+          </div>
+          <button type="button" onClick={onCancel} aria-label="Close" className="rounded-md px-2 py-1 text-xl text-neutral-400 hover:bg-neutral-100">×</button>
+        </div>
+        <form onSubmit={submit} className="mt-6 space-y-4">
+          <label className="block text-sm font-semibold">Employee
+            <select
+              name="employee_profile_id"
+              value={employeeId}
+              onChange={(event) => {
+                const nextId = event.target.value;
+                setEmployeeId(nextId);
+                const nextEmployee = nextId && nextId !== "open"
+                  ? employees.find((employee) => employee.id === Number(nextId))
+                  : undefined;
+                const nextPositions = nextEmployee
+                  ? nextEmployee.positions.filter((position) => position.active)
+                  : nextId === "open"
+                    ? allPositions.filter((position) => position.name !== "Manager")
+                    : [];
+                setPositionId(String(nextPositions[0]?.id || ""));
+              }}
+              className="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal"
+            >
+              <option value="" disabled>Select an employee or open shift</option>
+              <option value="open">Open shift (unassigned)</option>
+              {employees.filter((employee) => employee.active).map((employee) => (
+                <option key={employee.id} value={employee.id}>{employee.first_name} {employee.last_name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-sm font-semibold">Position
+            <select
+              name="position_id"
+              required
+              value={positionId}
+              onChange={(event) => setPositionId(event.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal"
+            >
+              <option value="" disabled>Select a position</option>
+              {availablePositions.map((position) => <option key={position.id} value={position.id}>{position.name}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm font-semibold">Start
+            <input name="starts_at" type="datetime-local" required defaultValue={shift ? localDateTimeInput(shift.starts_at) : `${weekStart}T09:00`} className="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" />
+          </label>
+          <label className="block text-sm font-semibold">End
+            <input name="ends_at" type="datetime-local" required defaultValue={shift ? localDateTimeInput(shift.ends_at) : `${weekStart}T17:00`} className="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" />
+          </label>
+          {formError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{formError}</p>}
+          <div className="flex justify-end gap-3 border-t border-neutral-100 pt-4">
+            <button type="button" onClick={onCancel} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-neutral-600 hover:bg-neutral-100">Cancel</button>
+            <button disabled={busy || !employees.length} className="rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Saving..." : shift ? "Save changes" : "Add shift"}</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function ManagerEmployeePreview({
+  employee,
+  employees,
+  shifts,
+  calendarDays,
+  weekStart,
+  viewMode,
+}: {
+  employee: Employee | undefined;
+  employees: Employee[];
+  shifts: Shift[];
+  calendarDays: CalendarDay[];
+  weekStart: string;
+  viewMode: "week" | "month";
+}) {
+  const employeeShifts: EmployeeScheduleShift[] = shifts
+    .filter((shift) => shift.employee_profile_id === employee?.id)
+    .map((shift) => ({
+      id: shift.id,
+      position_name: shift.position_name,
+      starts_at: shift.starts_at,
+      ends_at: shift.ends_at,
+      coworkers: shifts
+        .filter((other) =>
+          other.id !== shift.id
+          && other.employee_profile_id !== null
+          && other.employee_profile_id !== employee?.id
+          && employees.some((activeEmployee) => activeEmployee.id === other.employee_profile_id)
+          && other.starts_at < shift.ends_at
+          && other.ends_at > shift.starts_at,
+        )
+        .map((coworker) => ({
+          employee_name: coworker.employee_name,
+          position_name: coworker.position_name,
+          starts_at: coworker.starts_at,
+          ends_at: coworker.ends_at,
+        })),
+    }));
+
+  return (
+    <section>
+      <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
+        <p className="text-sm font-bold text-amber-900">
+          {employee
+            ? `Previewing ${employee.first_name} ${employee.last_name} · ${employee.positions.map((position) => position.name).join(", ")}`
+            : "No active Concessions or Ushers employee is available to preview"}
+        </p>
+        <p className="mt-1 text-xs text-amber-800">Manager-only preview. Draft shifts shown here are not visible to employees until the schedule is published.</p>
+      </div>
+      <EmployeeScheduleCalendar
+        shifts={employeeShifts}
+        calendarDays={calendarDays}
+        weekStart={weekStart}
+        viewMode={viewMode}
+      />
+    </section>
+  );
+}
+
+export function ManagerScheduling() {
+  const [weekStart, setWeekStart] = useState(() => sundayOf(new Date()));
+  const [viewMode, setViewMode] = useState<"week" | "month">("week");
+  const [scheduleAudience, setScheduleAudience] = useState<"manager" | "employee">("manager");
+  const [previewEmployeeId, setPreviewEmployeeId] = useState<number | null>(null);
+  const [schedule, setSchedule] = useState<Schedule | null>(null);
+  const [monthSchedules, setMonthSchedules] = useState<Schedule[]>([]);
+  const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editingShift, setEditingShift] = useState<Shift | null>(null);
+  const [addingShift, setAddingShift] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [copyBusy, setCopyBusy] = useState(false);
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [showHoursEditor, setShowHoursEditor] = useState(false);
+  const [draggedShiftId, setDraggedShiftId] = useState<number | null>(null);
+  const [dragTarget, setDragTarget] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    const bounds = viewMode === "month"
+      ? monthGridBounds(weekStart)
+      : { start: weekStart, end: addDays(weekStart, 6) };
+    Promise.all([
+      apiRequest<Employee[]>("/api/employees"),
+      apiRequest<Schedule>(`/api/schedules?week_start=${weekStart}`),
+      apiRequest<CalendarDay[]>(`/api/calendar?start_date=${bounds.start}&end_date=${bounds.end}`),
+      viewMode === "month"
+        ? apiRequest<Schedule[]>(`/api/schedules/range?start_date=${bounds.start}&end_date=${bounds.end}`)
+        : Promise.resolve([] as Schedule[]),
+    ])
+      .then(([nextEmployees, nextSchedule, nextCalendarDays, nextMonthSchedules]) => {
+        if (cancelled) return;
+        const activeEmployees = nextEmployees.filter(
+          (employee) => employee.active && employee.positions.some((position) => position.active),
+        );
+        const previewableEmployees = activeEmployees.filter((employee) =>
+          employee.positions.some((position) => position.name === "Concessions" || position.name === "Ushers"),
+        );
+        const defaultPreview = [...previewableEmployees].sort((a, b) => {
+          const aShiftCount = nextSchedule.shifts.filter((shift) => shift.employee_profile_id === a.id).length;
+          const bShiftCount = nextSchedule.shifts.filter((shift) => shift.employee_profile_id === b.id).length;
+          return bShiftCount - aShiftCount
+            || a.last_name.localeCompare(b.last_name)
+            || a.first_name.localeCompare(b.first_name);
+        })[0];
+        setEmployees(activeEmployees);
+        setPreviewEmployeeId((current) =>
+          current !== null && previewableEmployees.some((employee) => employee.id === current)
+            ? current
+            : defaultPreview?.id ?? null,
+        );
+        setSchedule(nextSchedule);
+        setCalendarDays(nextCalendarDays);
+        setMonthSchedules(nextMonthSchedules);
+      })
+      .catch((caught) => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load this schedule.");
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [weekStart, viewMode]);
+
+  async function saveShift(draft: {
+    employee_profile_id: number | null;
+    position_id: number;
+    starts_at: string;
+    ends_at: string;
+  }, shiftToUpdate: Shift | null = editingShift, successNotice?: string) {
+    if (!schedule) return;
+    setError("");
+    setNotice("");
+    setBusy(true);
+    const isEditing = shiftToUpdate !== null;
+    const path = isEditing
+      ? `/api/schedules/${schedule.id}/shifts/${shiftToUpdate.id}`
+      : `/api/schedules/${schedule.id}/shifts`;
+    const method = isEditing ? "PUT" : "POST";
+    try {
+      let result: Shift;
+      try {
+        result = await apiRequest<Shift>(path, {
+          method,
+          body: JSON.stringify(draft),
+        });
+      } catch (caught) {
+        if (!(caught instanceof ApiRequestError) || caught.code !== "availability_warning") throw caught;
+        if (!window.confirm(caught.message)) return;
+        result = await apiRequest<Shift>(path, {
+          method,
+          body: JSON.stringify({ ...draft, override_availability: true }),
+        });
+      }
+      setSchedule((current) => {
+        if (!current) return current;
+        const shifts = isEditing
+          ? current.shifts.map((shift) => shift.id === result.id ? result : shift)
+          : [...current.shifts, result];
+        return { ...current, shifts: shifts.sort((a, b) => a.starts_at.localeCompare(b.starts_at)) };
+      });
+      setEditingShift(null);
+      setAddingShift(false);
+      setNotice(successNotice || (isEditing ? "Shift updated." : "Shift added."));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save the shift.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeShift(shift: Shift) {
+    if (!schedule || !window.confirm(`Remove ${shift.employee_name}'s shift?`)) return;
+    setError("");
+    try {
+      await apiRequest<null>(`/api/schedules/${schedule.id}/shifts/${shift.id}`, { method: "DELETE" });
+      setSchedule((current) => current
+        ? { ...current, shifts: current.shifts.filter((item) => item.id !== shift.id) }
+        : current);
+      setNotice("Shift removed.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not remove the shift.");
+    }
+  }
+
+  async function changePublication(publish: boolean) {
+    if (!schedule) return;
+    if (!publish && !window.confirm("Unpublish this schedule? Employees will no longer see these shifts.")) return;
+    setPublishBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const nextSchedule = await apiRequest<Schedule>(
+        `/api/schedules/${schedule.id}/${publish ? "publish" : "unpublish"}`,
+        { method: "POST" },
+      );
+      setSchedule(nextSchedule);
+      setNotice(publish ? "Schedule published to employees." : "Schedule moved back to draft.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not update the schedule.");
+    } finally {
+      setPublishBusy(false);
+    }
+  }
+
+  async function copyToNextWeek() {
+    if (!schedule?.shifts.length || schedule.week_start !== weekStart) return;
+    const nextWeekStart = addDays(weekStart, 7);
+    if (!window.confirm(`Copy all ${schedule.shifts.length} shifts to ${weekRange(nextWeekStart)}? This only works if next week's schedule is empty.`)) return;
+    setCopyBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const copied = await apiRequest<Schedule>(`/api/schedules/${schedule.id}/copy-next-week`, {
+        method: "POST",
+      });
+      setSchedule(copied);
+      setLoading(true);
+      setWeekStart(copied.week_start);
+      setNotice(`Copied ${copied.shifts.length} shifts to ${weekRange(copied.week_start)}.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not copy this schedule.");
+    } finally {
+      setCopyBusy(false);
+    }
+  }
+
+  async function dropShiftOnCell(
+    event: DragEvent<HTMLDivElement>,
+    employeeProfileId: number | null,
+    targetDay: string,
+  ) {
+    event.preventDefault();
+    const shiftId = Number(event.dataTransfer.getData("text/plain")) || draggedShiftId;
+    const shift = schedule?.shifts.find((item) => item.id === shiftId);
+    setDraggedShiftId(null);
+    setDragTarget(null);
+    if (!schedule || schedule.status !== "DRAFT" || !shift) return;
+
+    const sourceDay = shift.starts_at.slice(0, 10);
+    if (sourceDay === targetDay && shift.employee_profile_id === employeeProfileId) return;
+    const dayOffset = Math.round(
+      (dateFromString(targetDay).getTime() - dateFromString(sourceDay).getTime()) / 86400000,
+    );
+    const draft = {
+      employee_profile_id: employeeProfileId,
+      position_id: shift.position_id,
+      starts_at: `${targetDay}T${shift.starts_at.slice(11, 16)}`,
+      ends_at: `${addDays(shift.ends_at.slice(0, 10), dayOffset)}T${shift.ends_at.slice(11, 16)}`,
+    };
+    await saveShift(draft, shift, "Shift moved.");
+  }
+
+  const days = weekDays(weekStart);
+  const calendarByDate = new Map(calendarDays.map((day) => [day.service_date, day]));
+  const monthDays = monthGridDates(weekStart);
+  const currentMonth = monthBounds(weekStart);
+  const monthShiftsByDate = new Map<string, Shift[]>();
+  for (const monthSchedule of monthSchedules) {
+    for (const shift of monthSchedule.shifts) {
+      const day = shift.starts_at.slice(0, 10);
+      monthShiftsByDate.set(day, [...(monthShiftsByDate.get(day) || []), shift]);
+    }
+  }
+  const scheduledHours = schedule?.shifts.reduce(
+    (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
+    0,
+  ) || 0;
+  const monthShifts = monthSchedules.flatMap((monthSchedule) => monthSchedule.shifts);
+  const displayedShiftCount = viewMode === "week" ? schedule?.shifts.length || 0 : monthShifts.length;
+  const displayedScheduledHours = viewMode === "week"
+    ? scheduledHours
+    : monthShifts.reduce(
+      (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
+      0,
+    );
+  const rosterEmployees = [...employees].sort((a, b) =>
+    a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name),
+  );
+  const previewableEmployees = rosterEmployees.filter((employee) =>
+    employee.positions.some((position) => position.name === "Concessions" || position.name === "Ushers"),
+  );
+  const previewEmployee = previewableEmployees.find((employee) => employee.id === previewEmployeeId);
+  const previewScheduleShifts = viewMode === "week" ? schedule?.shifts || [] : monthShifts;
+  const employeePreviewShifts = previewScheduleShifts.filter(
+    (shift) => shift.employee_profile_id === previewEmployee?.id,
+  );
+  const employeePreviewHours = employeePreviewShifts.reduce(
+    (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
+    0,
+  );
+  const summaryShiftCount = scheduleAudience === "employee" ? employeePreviewShifts.length : displayedShiftCount;
+  const summaryHours = scheduleAudience === "employee" ? employeePreviewHours : displayedScheduledHours;
+  const openShiftsByDate = new Map<string, Shift[]>();
+  const employeeShiftsByCell = new Map<string, Shift[]>();
+  for (const shift of schedule?.shifts || []) {
+    const day = shift.starts_at.slice(0, 10);
+    if (shift.employee_profile_id === null) {
+      openShiftsByDate.set(day, [...(openShiftsByDate.get(day) || []), shift]);
+    } else {
+      const cell = `${shift.employee_profile_id}:${day}`;
+      employeeShiftsByCell.set(cell, [...(employeeShiftsByCell.get(cell) || []), shift]);
+    }
+  }
+  const rosterGridStyle = { gridTemplateColumns: "174px repeat(7, minmax(106px, 1fr))" };
+
+  function renderRosterShift(shift: Shift, isOpen = false, showEmployeeName = false) {
+    return (
+      <article
+        key={shift.id}
+        draggable={schedule?.status === "DRAFT" && !showEmployeeName}
+        title={schedule?.status === "DRAFT" && !showEmployeeName ? "Drag to another employee or day to move this shift" : undefined}
+        onDragStart={(event) => {
+          event.dataTransfer.setData("text/plain", String(shift.id));
+          event.dataTransfer.effectAllowed = "move";
+          setDraggedShiftId(shift.id);
+        }}
+        onDragEnd={() => { setDraggedShiftId(null); setDragTarget(null); }}
+        className={`rounded-sm border-l-[3px] ${showEmployeeName ? "px-3 py-3 text-sm" : "px-1.5 py-1.5 text-[10px]"} leading-tight shadow-sm ${shiftCardColors(shift.position_name, shift.availability_warning, isOpen)} ${schedule?.status === "DRAFT" && !showEmployeeName ? "cursor-grab active:cursor-grabbing" : ""} ${draggedShiftId === shift.id ? "opacity-50" : ""}`}
+      >
+        {showEmployeeName && <p className="mb-1 font-bold">{isOpen ? "Open shift" : shift.employee_name}</p>}
+        <p className="font-bold">{displayRosterTime(shift.starts_at)}–{displayRosterTime(shift.ends_at)}</p>
+        <p className="mt-1 font-semibold uppercase tracking-wide">{shift.position_name}</p>
+        {showEmployeeName && <p className="mt-1">{((new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000).toFixed(2)} hrs</p>}
+        {shift.availability_warning && <p className="mt-1 font-bold">Outside availability</p>}
+        {schedule?.status === "DRAFT" && (
+          <div className="mt-2 flex gap-2 border-t border-current/15 pt-2">
+            <button aria-label={`Edit ${shift.employee_name} ${shift.position_name} shift`} onClick={() => { setAddingShift(false); setEditingShift(shift); }} className="min-h-9 rounded px-2 font-semibold hover:bg-white/50 hover:underline">Edit</button>
+            <button aria-label={`Remove ${shift.employee_name} ${shift.position_name} shift`} onClick={() => void removeShift(shift)} className="min-h-9 rounded px-2 font-semibold opacity-75 hover:bg-white/50 hover:opacity-100 hover:underline">Remove</button>
+          </div>
+        )}
+      </article>
+    );
+  }
+
+  return (
+    <section>
+      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Scheduling</p>
+          <h1 className="mt-1 text-3xl font-bold text-neutral-950">{scheduleAudience === "employee" ? "Employee schedule preview" : viewMode === "week" ? "Weekly schedule" : "Monthly schedule"}</h1>
+          <p className="mt-1 text-neutral-500">{scheduleAudience === "employee" ? "Preview an employee’s personal schedule without publishing the draft." : "Build shifts, check operating hours and holidays, then publish the week."}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-lg border border-neutral-200 bg-white p-1" aria-label="Schedule audience">
+            <button aria-pressed={scheduleAudience === "manager"} onClick={() => setScheduleAudience("manager")} className={`rounded-md px-3 py-1.5 text-sm font-semibold ${scheduleAudience === "manager" ? "bg-red-50 text-redcinema-700" : "text-neutral-500 hover:bg-neutral-50"}`}>Manager board</button>
+            <button aria-pressed={scheduleAudience === "employee"} onClick={() => setScheduleAudience("employee")} className={`rounded-md px-3 py-1.5 text-sm font-semibold ${scheduleAudience === "employee" ? "bg-red-50 text-redcinema-700" : "text-neutral-500 hover:bg-neutral-50"}`}>Employee preview</button>
+          </div>
+          {scheduleAudience === "employee" && (
+            <label className="text-xs font-semibold text-neutral-500">Preview as
+              <select
+                aria-label="Preview employee"
+                value={previewEmployeeId ?? ""}
+                onChange={(event) => setPreviewEmployeeId(Number(event.target.value) || null)}
+                disabled={!previewableEmployees.length}
+                className="ml-2 max-w-[220px] rounded-lg border border-neutral-300 bg-white px-2 py-2 text-sm font-semibold text-neutral-800 disabled:opacity-50"
+              >
+                {previewableEmployees.length === 0
+                  ? <option value="">No active staff</option>
+                  : previewableEmployees.map((employee) => (
+                    <option key={employee.id} value={employee.id}>
+                      {employee.first_name} {employee.last_name} · {employee.positions
+                        .filter((position) => position.name === "Concessions" || position.name === "Ushers")
+                        .map((position) => position.name)
+                        .join(", ")}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
+          <div className="flex rounded-lg border border-neutral-200 bg-white p-1">
+            {(["week", "month"] as const).map((mode) => (
+              <button key={mode} aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)} className={`rounded-md px-3 py-1.5 text-sm font-semibold capitalize ${viewMode === mode ? "bg-red-50 text-redcinema-700" : "text-neutral-500 hover:bg-neutral-50"}`}>View {mode}</button>
+            ))}
+          </div>
+          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, -7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).start, -1))))} aria-label={viewMode === "week" ? "Previous week" : "Previous month"} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold hover:bg-neutral-50">‹</button>
+          <button onClick={() => setWeekStart(sundayOf(new Date()))} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Today</button>
+          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, 7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).end, 1))))} aria-label={viewMode === "week" ? "Next week" : "Next month"} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold">›</button>
+          <span className="min-w-36 text-center text-sm font-bold text-neutral-800">{viewMode === "week" ? weekRange(weekStart) : monthLabel(weekStart)}</span>
+        </div>
+      </div>
+      {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      {notice && <p role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white p-4">
+        <div className="flex flex-wrap items-center gap-4">
+          {scheduleAudience === "employee" ? (
+            <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-800">
+              {schedule?.status === "DRAFT" ? "Draft preview" : "Published preview"}
+            </span>
+          ) : viewMode === "week" ? (
+            <span className={`rounded-full px-3 py-1 text-xs font-bold ${schedule?.status === "PUBLISHED" ? "bg-green-50 text-green-700" : "bg-amber-50 text-amber-800"}`}>
+              {schedule?.status === "PUBLISHED" ? "Published" : "Draft"}
+            </span>
+          ) : <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700">Month overview</span>}
+          <span className="text-sm text-neutral-600">{summaryShiftCount} shifts</span>
+          <span className="text-sm text-neutral-600">{summaryHours.toFixed(1)} scheduled hours</span>
+        </div>
+        {scheduleAudience === "employee" ? (
+          <button onClick={() => setScheduleAudience("manager")} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Back to manager board</button>
+        ) : viewMode === "week" ? (
+          <div className="flex flex-wrap gap-2">
+            <button onClick={() => setShowHoursEditor(true)} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Edit this week’s hours</button>
+            <button disabled={loading || copyBusy || schedule?.week_start !== weekStart || !schedule?.shifts.length} onClick={() => void copyToNextWeek()} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">{copyBusy ? "Copying..." : "Copy to next week"}</button>
+            {schedule?.status === "PUBLISHED" ? (
+              <button disabled={publishBusy || copyBusy} onClick={() => void changePublication(false)} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">Unpublish</button>
+            ) : (
+              <>
+                <button disabled={busy || copyBusy || !employees.length} onClick={() => { setEditingShift(null); setAddingShift(true); }} className="rounded-lg border border-redcinema-200 px-3 py-2 text-sm font-bold text-redcinema-700 hover:bg-red-50 disabled:opacity-50">+ Add shift</button>
+                <button disabled={publishBusy || copyBusy || !schedule?.shifts.length} onClick={() => void changePublication(true)} className="rounded-lg bg-redcinema-600 px-3 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50">{publishBusy ? "Publishing..." : "Publish week"}</button>
+              </>
+            )}
+          </div>
+        ) : <p className="text-sm text-neutral-500">Switch to week view to edit shifts, hours or publication.</p>}
+      </div>
+      {loading ? (
+        <div className="rounded-xl border border-neutral-200 bg-white p-10 text-center text-neutral-500">Loading schedule...</div>
+      ) : employees.length === 0 ? (
+        <div className="rounded-xl border border-neutral-200 bg-white p-10 text-center">
+          <h2 className="font-bold">Add employees with positions before scheduling</h2>
+          <p className="mt-1 text-sm text-neutral-500">Active employees need at least one position assigned before they can be scheduled.</p>
+        </div>
+      ) : (
+        <div className="pb-2">
+          {scheduleAudience === "employee" ? (
+            <ManagerEmployeePreview
+              employee={previewEmployee}
+              employees={rosterEmployees}
+              shifts={previewScheduleShifts}
+              calendarDays={calendarDays}
+              weekStart={weekStart}
+              viewMode={viewMode}
+            />
+          ) : viewMode === "week" ? (
+          <>
+          <div className="hidden overflow-x-auto pb-2 lg:block">
+          <div className="min-w-[920px] overflow-hidden rounded-lg border border-neutral-200 bg-white shadow-sm">
+            <div className="grid" style={rosterGridStyle}>
+              <div className="sticky left-0 z-20 border-b border-r border-neutral-200 bg-neutral-50 p-3">
+                <p className="text-xs font-bold uppercase tracking-wide text-neutral-700">Employees</p>
+                <p className="mt-1 text-[11px] text-neutral-500">{rosterEmployees.length} active</p>
+              </div>
+              {days.map((day, index) => {
+                const calendarDay = calendarByDate.get(day);
+                const date = dateFromString(day);
+                const isToday = day === dateString(new Date());
+                return (
+                  <div key={day} className={`min-h-[102px] border-b border-r border-neutral-200 p-3 ${calendarDay?.holiday_name ? "bg-red-50" : isToday ? "bg-sky-50" : "bg-neutral-50"}`}>
+                    <p className={`text-[11px] font-bold uppercase tracking-wide ${isToday ? "text-sky-700" : "text-neutral-500"}`}>{isToday ? "Today · " : ""}{WEEKDAYS[index]}</p>
+                    <p className="mt-0.5 flex items-baseline gap-1.5 font-bold text-neutral-900">
+                      <span className="text-2xl leading-none">{date.getDate()}</span>
+                      <span className="text-xs font-medium text-neutral-500">{date.toLocaleDateString([], { month: "short" })}</span>
+                    </p>
+                    {calendarDay?.holiday_name && <p className="mt-1 truncate text-[10px] font-bold text-red-700" title={calendarDay.holiday_name}>{calendarDay.holiday_name}</p>}
+                    <p className="mt-1 text-[10px] font-semibold text-neutral-500">
+                      {calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at
+                        ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}`
+                        : "Hours not set"}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="grid" style={rosterGridStyle}>
+              <div className="sticky left-0 z-10 flex items-center border-b border-r border-neutral-200 bg-neutral-50 px-3 py-2">
+                <div>
+                  <p className="text-xs font-bold text-neutral-800">Open shifts</p>
+                  <p className="text-[10px] text-neutral-500">{schedule?.shifts.filter((shift) => shift.employee_profile_id === null).length || 0} unassigned</p>
+                </div>
+              </div>
+              {days.map((day) => {
+                const dayShifts = openShiftsByDate.get(day) || [];
+                const cell = `open:${day}`;
+                return (
+                  <div
+                    key={day}
+                    aria-label={`Open shifts for ${day}`}
+                    onDragOver={(event) => {
+                      if (schedule?.status !== "DRAFT" || draggedShiftId === null) return;
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                      setDragTarget(cell);
+                    }}
+                    onDragLeave={() => setDragTarget((current) => current === cell ? null : current)}
+                    onDrop={(event) => void dropShiftOnCell(event, null, day)}
+                    className={`min-h-14 space-y-1.5 border-b border-r border-neutral-200 p-1.5 ${dragTarget === cell ? "bg-red-50 ring-2 ring-inset ring-redcinema-400" : "bg-neutral-50/70"}`}
+                  >
+                    {dayShifts.map((shift) => renderRosterShift(shift, true))}
+                  </div>
+                );
+              })}
+            </div>
+            {rosterEmployees.map((employee) => (
+              <div key={employee.id} className="grid" style={rosterGridStyle}>
+                <div className="sticky left-0 z-10 flex min-h-[78px] flex-col justify-center border-b border-r border-neutral-200 bg-white px-3 py-2">
+                  <p className="text-sm font-bold text-neutral-900">{employee.first_name} {employee.last_name}</p>
+                  <p className="mt-1 truncate text-[10px] text-neutral-500" title={employee.positions.map((position) => position.name).join(", ")}>
+                    {employee.positions.map((position) => position.name).join(" · ") || "No position"}
+                  </p>
+                </div>
+                {days.map((day) => {
+                  const shifts = employeeShiftsByCell.get(`${employee.id}:${day}`) || [];
+                  const calendarDay = calendarByDate.get(day);
+                  const cell = `${employee.id}:${day}`;
+                  return (
+                    <div
+                      key={day}
+                      aria-label={`${employee.first_name} ${employee.last_name} shifts for ${day}`}
+                      onDragOver={(event) => {
+                        if (schedule?.status !== "DRAFT" || draggedShiftId === null) return;
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = "move";
+                        setDragTarget(cell);
+                      }}
+                      onDragLeave={() => setDragTarget((current) => current === cell ? null : current)}
+                      onDrop={(event) => void dropShiftOnCell(event, employee.id, day)}
+                      className={`min-h-[78px] space-y-1.5 border-b border-r border-neutral-200 p-1.5 ${dragTarget === cell ? "bg-red-50 ring-2 ring-inset ring-redcinema-400" : calendarDay?.holiday_name ? "bg-red-50/30" : "bg-white"}`}
+                    >
+                      {shifts.map((shift) => renderRosterShift(shift))}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+            <div className="grid bg-neutral-50" style={rosterGridStyle}>
+              <div className="sticky left-0 z-10 border-r border-neutral-200 bg-neutral-50 px-3 py-2.5">
+                <p className="text-xs font-bold uppercase text-neutral-700">Daily totals</p>
+              </div>
+              {days.map((day) => {
+                const dayShifts = (schedule?.shifts || []).filter((shift) => shift.starts_at.slice(0, 10) === day);
+                const hours = dayShifts.reduce(
+                  (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
+                  0,
+                );
+                return (
+                  <div key={day} className="border-r border-neutral-200 px-2 py-2.5 text-center">
+                    <p className="text-xs font-bold text-neutral-800">{hours.toFixed(1)} hrs</p>
+                    <p className="mt-0.5 text-[10px] text-neutral-500">{dayShifts.length} shifts</p>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="border-t border-neutral-100 px-3 py-2 text-xs text-neutral-500">
+              Drag a shift to another day or employee to move it. Its time and duration stay the same; role, availability and overlap rules are still checked.
+            </p>
+          </div>
+          </div>
+          <div className="space-y-3 lg:hidden">
+            {days.map((day, index) => {
+              const calendarDay = calendarByDate.get(day);
+              const dayShifts = (schedule?.shifts || []).filter((shift) => shift.starts_at.slice(0, 10) === day);
+              const dayHours = dayShifts.reduce(
+                (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
+                0,
+              );
+              const date = dateFromString(day);
+              const isToday = day === dateString(new Date());
+              return (
+                <section key={day} className={`overflow-hidden rounded-xl border bg-white ${calendarDay?.holiday_name ? "border-red-300" : "border-neutral-200"}`}>
+                  <header className={`border-b px-4 py-3 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-sky-100 bg-sky-50" : "border-neutral-100 bg-neutral-50"}`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className={`text-xs font-bold uppercase tracking-wide ${isToday ? "text-sky-700" : "text-neutral-500"}`}>{isToday ? "Today · " : ""}{WEEKDAYS[index]}</p>
+                        <p className="mt-1 font-bold text-neutral-900">{date.toLocaleDateString([], { month: "long", day: "numeric" })}</p>
+                        {calendarDay?.holiday_name && <p className="mt-1 text-sm font-bold text-red-700">{calendarDay.holiday_name}</p>}
+                      </div>
+                      <p className="max-w-[45%] text-right text-xs font-medium text-neutral-500">
+                        {calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at
+                          ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}`
+                          : "Hours not set"}
+                      </p>
+                    </div>
+                  </header>
+                  <div className="space-y-2 p-3">
+                    {dayShifts.length === 0 ? <p className="py-3 text-center text-sm text-neutral-400">No shifts scheduled</p>
+                      : dayShifts.map((shift) => renderRosterShift(shift, shift.employee_profile_id === null, true))}
+                  </div>
+                  {dayShifts.length > 0 && <footer className="border-t border-neutral-100 px-4 py-2 text-right text-sm font-bold text-neutral-600">{dayShifts.length} shifts · {dayHours.toFixed(1)} hrs</footer>}
+                </section>
+              );
+            })}
+            {schedule?.status === "DRAFT" && <p className="rounded-lg bg-neutral-100 p-3 text-xs text-neutral-600">Tap Edit on a shift to change its employee, date or time. Drag-and-drop is available on larger screens.</p>}
+          </div>
+          </>
+          ) : (
+            <>
+            <div className="hidden overflow-x-auto pb-2 lg:block">
+            <div className="min-w-[980px] overflow-hidden rounded-xl border border-neutral-200 bg-white">
+              <div className="grid grid-cols-7 border-b border-neutral-200 bg-neutral-50">
+                {WEEKDAYS.map((weekday) => <p key={weekday} className="px-2 py-3 text-center text-xs font-bold uppercase text-neutral-500">{weekday}</p>)}
+              </div>
+              <div className="grid grid-cols-7">
+                {monthDays.map((day) => {
+                  const calendarDay = calendarByDate.get(day);
+                  const dayShifts = monthShiftsByDate.get(day) || [];
+                  const isCurrentMonth = day >= currentMonth.start && day <= currentMonth.end;
+                  return (
+                    <section key={day} className={`min-h-32 border-b border-r border-neutral-100 p-2 ${calendarDay?.holiday_name ? "bg-red-50/70" : "bg-white"} ${isCurrentMonth ? "" : "opacity-50"}`}>
+                      <div className="flex items-start justify-between gap-1">
+                        <span className="text-sm font-bold text-neutral-800">{dateFromString(day).getDate()}</span>
+                        {calendarDay?.holiday_name && <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">{calendarDay.holiday_name}</span>}
+                      </div>
+                      <p className="mt-1 text-[10px] font-medium text-neutral-500">
+                        {calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at
+                          ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}`
+                          : "Hours not set"}
+                      </p>
+                      <div className="mt-2 space-y-1">
+                        {dayShifts.map((shift) => (
+                          <div key={shift.id} className={`rounded px-1.5 py-1 text-[10px] leading-tight ${shift.employee_profile_id === null ? "bg-amber-100 text-amber-900" : "bg-red-100/80 text-neutral-800"}`}>
+                            <p className="font-bold">{shift.employee_name || "Open shift"}</p>
+                            <p>{displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+              <p className="border-t border-neutral-100 p-3 text-xs text-neutral-500">Monthly view is for viewing. Switch to week view to edit shifts or publish a schedule.</p>
+            </div>
+            </div>
+            <div className="space-y-3 lg:hidden">
+              {monthDays.filter((day) => day >= currentMonth.start && day <= currentMonth.end).map((day) => {
+                const calendarDay = calendarByDate.get(day);
+                const dayShifts = monthShiftsByDate.get(day) || [];
+                const dayHours = dayShifts.reduce(
+                  (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
+                  0,
+                );
+                return (
+                  <section key={day} className={`overflow-hidden rounded-xl border ${calendarDay?.holiday_name ? "border-red-300 bg-red-50/40" : "border-neutral-200 bg-white"}`}>
+                    <header className="flex items-start justify-between gap-3 border-b border-neutral-100 px-4 py-3">
+                      <div>
+                        <p className="text-sm font-bold text-neutral-900">{dateFromString(day).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}</p>
+                        {calendarDay?.holiday_name && <p className="mt-1 text-sm font-bold text-red-700">{calendarDay.holiday_name}</p>}
+                      </div>
+                      <p className="text-right text-xs font-medium text-neutral-500">
+                        {calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at
+                          ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}`
+                          : "Hours not set"}
+                      </p>
+                    </header>
+                    {dayShifts.length > 0 ? (
+                      <div className="space-y-2 p-3">
+                        {dayShifts.map((shift) => (
+                          <article key={shift.id} className={`rounded-md border-l-4 px-3 py-3 text-sm leading-tight ${shift.employee_profile_id === null ? "bg-amber-50 text-amber-950 border-amber-400" : "bg-red-50 text-neutral-900 border-red-400"}`}>
+                            <p className="font-bold">{shift.employee_name || "Open shift"}</p>
+                            <p className="mt-1">{displayRosterTime(shift.starts_at)}–{displayRosterTime(shift.ends_at)} · {shift.position_name}</p>
+                            <p className="mt-1 text-xs">{((new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000).toFixed(2)} hrs</p>
+                          </article>
+                        ))}
+                      </div>
+                    ) : <p className="px-4 py-3 text-sm text-neutral-400">No shifts scheduled</p>}
+                    {dayHours > 0 && <footer className="border-t border-neutral-100 px-4 py-2 text-right text-sm font-bold text-neutral-600">{dayHours.toFixed(1)} hrs total</footer>}
+                  </section>
+                );
+              })}
+              <p className="text-xs text-neutral-500">Monthly view is for viewing. Switch to week view to edit shifts or publish a schedule.</p>
+            </div>
+            </>
+          )}
+        </div>
+      )}
+      {(addingShift || editingShift) && (
+        <ManagerShiftEditor
+          employees={employees}
+          shift={editingShift}
+          weekStart={weekStart}
+          formError={error}
+          onSave={saveShift}
+          onCancel={() => { setAddingShift(false); setEditingShift(null); }}
+        />
+      )}
+      {showHoursEditor && (
+        <OperatingHoursWeekEditor
+          weekStart={weekStart}
+          onClose={() => setShowHoursEditor(false)}
+          onSaved={() => {
+            setShowHoursEditor(false);
+            setError("");
+            setNotice("Operating hours for this week were saved.");
+            const bounds = viewMode === "week"
+              ? { start: weekStart, end: addDays(weekStart, 6) }
+              : monthGridBounds(weekStart);
+            apiRequest<CalendarDay[]>(`/api/calendar?start_date=${bounds.start}&end_date=${bounds.end}`)
+              .then(setCalendarDays)
+              .catch((caught) => setError(caught instanceof Error ? caught.message : "Hours saved, but the calendar did not refresh."));
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+export function ManagerCalendarSettings() {
+  const today = new Date();
+  const holidayRange = {
+    start: `${today.getFullYear()}-01-01`,
+    end: `${today.getFullYear() + 1}-12-31`,
+  };
+  const [rules, setRules] = useState<OperatingHoursRule[]>([]);
+  const [holidays, setHolidays] = useState<Holiday[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    Promise.all([
+      apiRequest<OperatingHoursRule[]>("/api/operating-hours"),
+      apiRequest<Holiday[]>(`/api/holidays?start_date=${holidayRange.start}&end_date=${holidayRange.end}`),
+    ])
+      .then(([nextRules, nextHolidays]) => {
+        setRules(nextRules.map((rule) => ({
+          ...rule,
+          opens_at: rule.opens_at?.slice(0, 5) || null,
+          closes_at: rule.closes_at?.slice(0, 5) || null,
+        })));
+        setHolidays(nextHolidays);
+      })
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load hours and holidays."))
+      .finally(() => setLoading(false));
+  }, []);
+
+  function updateRule(weekday: number, patch: Partial<OperatingHoursRule>) {
+    setRules((current) => current.map((rule) => rule.weekday === weekday
+      ? { ...rule, ...patch }
+      : rule));
+  }
+
+  async function saveHours(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiRequest<OperatingHoursRule[]>("/api/operating-hours", {
+        method: "PUT",
+        body: JSON.stringify({ rules }),
+      });
+      setRules(saved.map((rule) => ({
+        ...rule,
+        opens_at: rule.opens_at?.slice(0, 5) || null,
+        closes_at: rule.closes_at?.slice(0, 5) || null,
+      })));
+      setNotice("Regular operating hours were saved.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save operating hours.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addHoliday(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const form = new FormData(event.currentTarget);
+    try {
+      const holiday = await apiRequest<Holiday>("/api/holidays", {
+        method: "POST",
+        body: JSON.stringify({
+          holiday_date: form.get("holiday_date"),
+          name: String(form.get("name") || "").trim(),
+        }),
+      });
+      setHolidays((current) => [...current, holiday].sort((a, b) => a.holiday_date.localeCompare(b.holiday_date)));
+      formElement.reset();
+      setNotice("Holiday added to the schedule.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not add the holiday.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeHoliday(holiday: Holiday) {
+    setError("");
+    try {
+      await apiRequest<null>(`/api/holidays/${holiday.id}`, { method: "DELETE" });
+      setHolidays((current) => current.filter((item) => item.id !== holiday.id));
+      setNotice(`${holiday.name} was removed.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not remove the holiday.");
+    }
+  }
+
+  return (
+    <section className="space-y-6">
+      <div>
+        <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Schedule settings</p>
+        <h1 className="mt-1 text-3xl font-bold">Operating hours & holidays</h1>
+        <p className="mt-1 text-neutral-500">Set regular hours, holiday dates and holiday-week exceptions for the schedule.</p>
+      </div>
+      {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      {notice && <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <section className="rounded-xl border border-neutral-200 bg-white p-5">
+        <h2 className="text-xl font-bold">Regular weekly operating hours</h2>
+        <p className="mt-1 text-sm text-neutral-500">These repeat weekly unless a manager sets special hours for a particular schedule week.</p>
+        {loading ? <p className="mt-5 text-sm text-neutral-500">Loading hours...</p> : (
+          <form onSubmit={saveHours} className="mt-4">
+            <div className="divide-y divide-neutral-100">
+              {rules.map((rule) => (
+                <div key={rule.weekday} className="grid items-center gap-3 py-3 sm:grid-cols-[130px_130px_1fr_1fr]">
+                  <span className="font-semibold">{WEEKDAYS[rule.weekday]}</span>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={rule.is_closed} onChange={(event) => updateRule(rule.weekday, {
+                      is_closed: event.target.checked,
+                      opens_at: event.target.checked ? null : "11:00",
+                      closes_at: event.target.checked ? null : "21:00",
+                    })} className="accent-red-600" />
+                    Closed
+                  </label>
+                  {rule.is_closed ? <span className="text-sm text-neutral-400 sm:col-span-2">Closed all day</span> : <>
+                    <label className="text-xs font-semibold text-neutral-500">Opens<input type="time" required value={rule.opens_at || ""} onChange={(event) => updateRule(rule.weekday, { opens_at: event.target.value })} className="mt-1 block w-full rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
+                    <label className="text-xs font-semibold text-neutral-500">Closes<input type="time" required value={rule.closes_at || ""} onChange={(event) => updateRule(rule.weekday, { closes_at: event.target.value })} className="mt-1 block w-full rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
+                  </>}
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 flex justify-end border-t border-neutral-100 pt-4">
+              <button disabled={busy || loading} className="rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Saving..." : "Save regular hours"}</button>
+            </div>
+          </form>
+        )}
+      </section>
+      <section className="grid gap-5 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+        <form onSubmit={addHoliday} className="h-fit rounded-xl border border-neutral-200 bg-white p-5">
+          <h2 className="text-xl font-bold">Add a holiday</h2>
+          <p className="mt-1 text-sm text-neutral-500">Add a date-specific holiday label to the schedule.</p>
+          <label className="mt-4 block text-sm font-semibold">Holiday name<input name="name" required maxLength={100} placeholder="e.g. Company event" className="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" /></label>
+          <label className="mt-4 block text-sm font-semibold">Date<input name="holiday_date" type="date" required className="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" /></label>
+          <button disabled={busy} className="mt-4 w-full rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">Add holiday</button>
+        </form>
+        <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
+          <h2 className="border-b border-neutral-100 p-5 text-xl font-bold">General holidays · {today.getFullYear()}–{today.getFullYear() + 1}</h2>
+          {loading ? <p className="p-5 text-sm text-neutral-500">Loading holidays...</p>
+            : holidays.length === 0 ? <p className="p-5 text-sm text-neutral-500">No holidays in this range.</p>
+              : <ul className="max-h-[32rem] divide-y divide-neutral-100 overflow-y-auto">
+                {holidays.map((holiday) => (
+                  <li key={holiday.id} className="flex items-center justify-between gap-3 p-4">
+                    <div><p className="font-semibold">{holiday.name}</p><p className="text-sm text-neutral-500">{displayDate(holiday.holiday_date)}</p></div>
+                    {holiday.is_default
+                      ? <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-redcinema-700">General holiday</span>
+                      : <button onClick={() => void removeHoliday(holiday)} className="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm font-semibold hover:bg-neutral-50">Remove</button>}
+                  </li>
+                ))}
+              </ul>}
+        </section>
+      </section>
+    </section>
+  );
+}
+
+export function ManagerTimeOffRequests() {
+  const [requests, setRequests] = useState<TimeOffRequest[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  async function loadRequests() {
+    const result = await apiRequest<TimeOffRequest[]>("/api/time-off");
+    setRequests(result);
+  }
+
+  useEffect(() => {
+    loadRequests()
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load requests."))
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function review(request: TimeOffRequest, status: "approved" | "denied") {
+    setError("");
+    try {
+      const updated = await apiRequest<TimeOffRequest>(`/api/time-off/${request.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setRequests((current) => current.map((item) => item.id === updated.id ? updated : item));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not review this request.");
+    }
+  }
+
+  const pendingCount = requests.filter((request) => request.status === "pending").length;
+  return (
+    <section>
+      <div className="mb-6">
+        <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Team</p>
+        <h1 className="mt-1 text-3xl font-bold">Time-off requests</h1>
+        <p className="mt-1 text-neutral-500">{pendingCount} pending request{pendingCount === 1 ? "" : "s"} to review.</p>
+      </div>
+      {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      <section className="divide-y divide-neutral-100 overflow-hidden rounded-xl border border-neutral-200 bg-white">
+        {loading ? <p className="p-6 text-sm text-neutral-500">Loading requests...</p>
+          : requests.length === 0 ? <p className="p-8 text-center text-sm text-neutral-500">No time-off requests yet.</p>
+            : requests.map((request) => (
+              <article key={request.id} className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
+                <div>
+                  <p className="font-bold">{request.employee_name}</p>
+                  <p className="mt-1 text-sm text-neutral-600">{displayDate(request.start_date)} – {displayDate(request.end_date)}</p>
+                  {request.note && <p className="mt-1 text-sm text-neutral-500">{request.note}</p>}
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${request.status === "approved" ? "bg-green-50 text-green-700" : request.status === "denied" ? "bg-neutral-100 text-neutral-600" : "bg-amber-50 text-amber-800"}`}>{request.status}</span>
+                  {request.status === "pending" && (
+                    <>
+                      <button onClick={() => void review(request, "denied")} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Deny</button>
+                      <button onClick={() => void review(request, "approved")} className="rounded-lg bg-redcinema-600 px-3 py-2 text-sm font-bold text-white hover:bg-redcinema-700">Approve</button>
+                    </>
+                  )}
+                </div>
+              </article>
+            ))}
+      </section>
+    </section>
+  );
+}
+
+export function ManagerShiftTradeRequests() {
+  const [requests, setRequests] = useState<ShiftTrade[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [workingId, setWorkingId] = useState<number | null>(null);
+
+  useEffect(() => {
+    apiRequest<ShiftTrade[]>("/api/shift-trades")
+      .then(setRequests)
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load shift trades."))
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function review(request: ShiftTrade, status: "approved" | "denied") {
+    setWorkingId(request.id);
+    setError("");
+    try {
+      const updated = await apiRequest<ShiftTrade>(`/api/shift-trades/${request.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setRequests((current) => current.filter((item) => item.id !== updated.id));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not review this shift trade.");
+    } finally {
+      setWorkingId(null);
+    }
+  }
+
+  return (
+    <section>
+      <div className="mb-6">
+        <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Team</p>
+        <h1 className="mt-1 text-3xl font-bold">Shift-trade approvals</h1>
+        <p className="mt-1 text-neutral-500">Review employee offers and swaps before assignments change.</p>
+      </div>
+      {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      <section className="divide-y divide-neutral-100 overflow-hidden rounded-xl border border-neutral-200 bg-white">
+        {loading ? <p className="p-6 text-sm text-neutral-500">Loading requests...</p>
+          : requests.length === 0 ? <p className="p-8 text-center text-sm text-neutral-500">No shift trades are waiting for approval.</p>
+            : requests.map((request) => (
+              <article key={request.id} className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
+                <div>
+                  <p className="font-bold">{request.requester_name} {request.kind === "offer" ? `offered a shift to ${request.accepted_by_name || "a coworker"}` : `proposed a shift swap with ${request.accepted_by_name || "a coworker"}`}</p>
+                  <p className="mt-1 text-sm text-neutral-600">{displayDate(request.starts_at.slice(0, 10))} · {displayTime(request.starts_at)}–{displayTime(request.ends_at)} · {request.position_name}</p>
+                  {request.kind === "swap" && request.trade_starts_at && <p className="mt-1 text-sm text-neutral-500">Swap for {request.trade_employee_name || request.accepted_by_name}'s {displayDate(request.trade_starts_at.slice(0, 10))} shift, {displayTime(request.trade_starts_at)}–{displayTime(request.trade_ends_at || request.trade_starts_at)}.</p>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button disabled={workingId === request.id} onClick={() => void review(request, "denied")} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">Deny</button>
+                  <button disabled={workingId === request.id} onClick={() => void review(request, "approved")} className="rounded-lg bg-redcinema-600 px-3 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50">Approve</button>
+                </div>
+              </article>
+            ))}
+      </section>
+    </section>
+  );
+}
+
+export function ManagerOpenShiftRequests() {
+  const [requests, setRequests] = useState<OpenShiftRequest[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [workingId, setWorkingId] = useState<number | null>(null);
+
+  useEffect(() => {
+    apiRequest<OpenShiftRequest[]>("/api/open-shift-requests")
+      .then(setRequests)
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load open-shift requests."))
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function review(request: OpenShiftRequest, status: "approved" | "denied") {
+    setWorkingId(request.id);
+    setError("");
+    try {
+      await apiRequest<OpenShiftRequest>(`/api/open-shift-requests/${request.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setRequests((current) => current.filter((item) => item.id !== request.id));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not review this open-shift request.");
+    } finally {
+      setWorkingId(null);
+    }
+  }
+
+  return (
+    <section>
+      <div className="mb-6">
+        <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Team</p>
+        <h1 className="mt-1 text-3xl font-bold">Open-shift requests</h1>
+        <p className="mt-1 text-neutral-500">Approve one eligible employee to fill each open Concessions or Ushers shift.</p>
+      </div>
+      {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      <section className="divide-y divide-neutral-100 overflow-hidden rounded-xl border border-neutral-200 bg-white">
+        {loading ? <p className="p-6 text-sm text-neutral-500">Loading requests...</p>
+          : requests.length === 0 ? <p className="p-8 text-center text-sm text-neutral-500">No open-shift requests are waiting for approval.</p>
+            : requests.map((request) => (
+              <article key={request.id} className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
+                <div>
+                  <p className="font-bold">{request.employee_name} requested a {request.position_name} shift</p>
+                  <p className="mt-1 text-sm text-neutral-600">{displayDate(request.starts_at.slice(0, 10))} · {displayTime(request.starts_at)}–{displayTime(request.ends_at)}</p>
+                  {request.availability_warning && <p className="mt-1 text-sm font-semibold text-amber-700">Outside the employee’s stated availability</p>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button disabled={workingId === request.id} onClick={() => void review(request, "denied")} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">Deny</button>
+                  <button disabled={workingId === request.id} onClick={() => void review(request, "approved")} className="rounded-lg bg-redcinema-600 px-3 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50">Approve</button>
+                </div>
+              </article>
+            ))}
+      </section>
+    </section>
+  );
+}
+
+function EmployeeAvailability() {
+  const [rules, setRules] = useState<AvailabilityRule[]>(WEEKDAYS.map((_, weekday) => ({
+    weekday,
+    available: false,
+    start_time: "09:00",
+    end_time: "17:00",
+  })));
+  const [configured, setConfigured] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    apiRequest<{ configured: boolean; rules: AvailabilityRule[] }>("/api/me/availability")
+      .then((result) => {
+        setConfigured(result.configured);
+        if (result.configured) {
+          setRules(result.rules.map((rule) => ({
+            ...rule,
+            start_time: rule.start_time?.slice(0, 5) || (rule.available ? null : "09:00"),
+            end_time: rule.end_time?.slice(0, 5) || (rule.available ? null : "17:00"),
+          })));
+        }
+      })
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load availability."));
+  }, []);
+
+  function updateRule(weekday: number, patch: Partial<AvailabilityRule>) {
+    setRules((current) => current.map((rule) => rule.weekday === weekday ? { ...rule, ...patch } : rule));
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiRequest<{ configured: boolean; rules: AvailabilityRule[] }>("/api/me/availability", {
+        method: "PUT",
+        body: JSON.stringify({ rules }),
+      });
+      setConfigured(saved.configured);
+      setNotice("Your weekly availability has been saved.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save availability.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="rounded-xl border border-neutral-200 bg-white p-5 sm:p-6">
+      <h2 className="text-xl font-bold">Weekly availability</h2>
+      <p className="mt-1 text-sm text-neutral-500">Choose when you are normally available. Managers may override availability when building the schedule.</p>
+      {!configured && <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Availability is not set yet. Days left unchecked will be treated as unavailable after you save.</p>}
+      {error && <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      {notice && <p role="status" className="mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <form onSubmit={save} className="mt-5">
+        <div className="divide-y divide-neutral-100">
+          {rules.map((rule) => (
+            <div key={rule.weekday} className="grid items-center gap-3 py-3 sm:grid-cols-[130px_130px_160px_1fr_1fr]">
+              <span className="font-semibold">{WEEKDAYS[rule.weekday]}</span>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={rule.available} onChange={(event) => updateRule(rule.weekday, { available: event.target.checked })} className="accent-red-600" />
+                Available
+              </label>
+              {rule.available ? (
+                <>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={rule.start_time === null && rule.end_time === null}
+                      onChange={(event) => updateRule(rule.weekday, event.target.checked
+                        ? { start_time: null, end_time: null }
+                        : { start_time: "09:00", end_time: "17:00" })}
+                      className="accent-red-600"
+                    />
+                    Open (any time)
+                  </label>
+                  {rule.start_time === null && rule.end_time === null ? (
+                    <span className="text-sm text-neutral-500 sm:col-span-2">Available all day</span>
+                  ) : (
+                    <>
+                      <label className="text-xs font-semibold text-neutral-500">From<input aria-label={`${WEEKDAYS[rule.weekday]} available from`} type="time" required value={rule.start_time || ""} onChange={(event) => updateRule(rule.weekday, { start_time: event.target.value })} className="mt-1 block w-full rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
+                      <label className="text-xs font-semibold text-neutral-500">Until<input aria-label={`${WEEKDAYS[rule.weekday]} available until`} type="time" required value={rule.end_time || ""} onChange={(event) => updateRule(rule.weekday, { end_time: event.target.value })} className="mt-1 block w-full rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
+                    </>
+                  )}
+                </>
+              ) : <span className="text-sm text-neutral-400 sm:col-span-3">Unavailable</span>}
+            </div>
+          ))}
+        </div>
+        <div className="mt-5 flex justify-end border-t border-neutral-100 pt-4">
+          <button disabled={busy} className="rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Saving..." : "Save availability"}</button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function EmployeeTimeOff() {
+  const [requests, setRequests] = useState<TimeOffRequest[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    apiRequest<TimeOffRequest[]>("/api/time-off")
+      .then(setRequests)
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load requests."));
+  }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    try {
+      const created = await apiRequest<TimeOffRequest>("/api/time-off", {
+        method: "POST",
+        body: JSON.stringify({
+          start_date: form.get("start_date"),
+          end_date: form.get("end_date"),
+          note: String(form.get("note") || "").trim() || null,
+        }),
+      });
+      setRequests((current) => [created, ...current]);
+      formElement.reset();
+      setNotice("Your time-off request was sent to your manager.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not submit request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+      <form onSubmit={submit} className="h-fit rounded-xl border border-neutral-200 bg-white p-5">
+        <h2 className="text-xl font-bold">Request time off</h2>
+        <p className="mt-1 text-sm text-neutral-500">Your manager will review the request.</p>
+        {error && <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+        {notice && <p role="status" className="mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+        <label className="mt-4 block text-sm font-semibold">Start date<input name="start_date" type="date" required className="mt-1 block w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" /></label>
+        <label className="mt-4 block text-sm font-semibold">End date<input name="end_date" type="date" required className="mt-1 block w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" /></label>
+        <label className="mt-4 block text-sm font-semibold">Note <span className="font-normal text-neutral-500">(optional)</span><textarea name="note" maxLength={500} rows={3} className="mt-1 block w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" /></label>
+        <button disabled={busy} className="mt-4 w-full rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Sending..." : "Submit request"}</button>
+      </form>
+      <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
+        <h2 className="border-b border-neutral-100 p-5 font-bold">My requests</h2>
+        {requests.length === 0 ? <p className="p-5 text-sm text-neutral-500">You have no time-off requests.</p> : (
+          <ul className="divide-y divide-neutral-100">
+            {requests.map((request) => (
+              <li key={request.id} className="flex items-center justify-between gap-4 p-4">
+                <div><p className="text-sm font-semibold">{displayDate(request.start_date)} – {displayDate(request.end_date)}</p>{request.note && <p className="mt-1 text-xs text-neutral-500">{request.note}</p>}</div>
+                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${request.status === "approved" ? "bg-green-50 text-green-700" : request.status === "denied" ? "bg-neutral-100 text-neutral-600" : "bg-amber-50 text-amber-800"}`}>{request.status}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function EmployeePaycheckEstimate({
+  hours,
+  periodLabel,
+  storageKey,
+}: {
+  hours: number;
+  periodLabel: string;
+  storageKey: string;
+}) {
+  const [hourlyRate, setHourlyRate] = useState("");
+  const [isOpen, setIsOpen] = useState(false);
+
+  useEffect(() => {
+    setHourlyRate(localStorage.getItem(storageKey) || "");
+  }, [storageKey]);
+
+  function updateHourlyRate(value: string) {
+    setHourlyRate(value);
+    if (value) localStorage.setItem(storageKey, value);
+    else localStorage.removeItem(storageKey);
+  }
+
+  const rate = Number(hourlyRate);
+  const grossPay = hourlyRate.trim() && Number.isFinite(rate) && rate >= 0
+    ? hours * rate
+    : null;
+  const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+
+  return (
+    <section className="mb-5">
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        aria-controls="paycheck-estimate-panel"
+        onClick={() => setIsOpen((current) => !current)}
+        className="min-h-11 w-full rounded-lg border border-redcinema-200 bg-white px-4 py-2.5 text-sm font-bold text-redcinema-700 hover:bg-red-50 sm:w-auto"
+      >
+        {isOpen ? "Close gross pay estimator" : "Estimate gross pay"}
+      </button>
+      {isOpen && (
+        <div id="paycheck-estimate-panel" className="mt-3 rounded-xl border border-neutral-200 bg-white p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h3 className="font-bold">Gross pay estimate</h3>
+              <p className="mt-1 text-sm text-neutral-500">Based on {hours.toFixed(2)} scheduled hours for {periodLabel}.</p>
+            </div>
+            <label className="w-full text-sm font-semibold sm:w-48">Hourly pay
+              <div className="mt-1 flex items-center rounded-lg border border-neutral-300 px-3 focus-within:border-redcinema-500">
+                <span className="text-neutral-500">$</span>
+                <input
+                  aria-label="Hourly pay rate"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={hourlyRate}
+                  onChange={(event) => updateHourlyRate(event.target.value)}
+                  className="w-full border-0 px-2 py-2 outline-none"
+                  placeholder="0.00"
+                />
+              </div>
+            </label>
+          </div>
+          <div className="mt-4 flex flex-wrap items-baseline justify-between gap-2 border-t border-neutral-100 pt-4">
+            <span className="text-sm font-semibold text-neutral-600">Estimated gross pay</span>
+            <span className="text-2xl font-bold text-neutral-950">{grossPay === null ? "Enter your hourly pay" : money.format(grossPay)}</span>
+          </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-neutral-500">
+            Estimate only. This is gross pay before taxes or other deductions and is not an official payroll statement. Your hourly rate is saved only in this browser.
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function EmployeeScheduleCalendar({
+  shifts,
+  calendarDays,
+  weekStart,
+  viewMode,
+}: {
+  shifts: EmployeeScheduleShift[];
+  calendarDays: CalendarDay[];
+  weekStart: string;
+  viewMode: "week" | "month";
+}) {
+  const days = viewMode === "week" ? weekDays(weekStart) : monthGridDates(weekStart);
+  const currentMonth = monthBounds(weekStart);
+  const calendarByDate = new Map(calendarDays.map((day) => [day.service_date, day]));
+  const visibleShifts = viewMode === "week"
+    ? shifts
+    : shifts.filter((shift) => {
+      const day = shift.starts_at.slice(0, 10);
+      return day >= currentMonth.start && day <= currentMonth.end;
+    });
+  const shiftsByDate = new Map<string, EmployeeScheduleShift[]>();
+  for (const shift of visibleShifts) {
+    const day = shift.starts_at.slice(0, 10);
+    shiftsByDate.set(day, [...(shiftsByDate.get(day) || []), shift]);
+  }
+  const scheduledHours = visibleShifts.reduce(
+    (total, shift) => total + shiftDurationHours(shift.starts_at, shift.ends_at),
+    0,
+  );
+
+  return (
+    <>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white p-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">{viewMode === "week" ? "Hours this week" : `Hours in ${monthLabel(weekStart)}`}</p>
+          <p className="mt-1 text-2xl font-bold text-neutral-950">{scheduledHours.toFixed(2)} hours</p>
+        </div>
+        <span className="text-sm text-neutral-600">{visibleShifts.length} scheduled {visibleShifts.length === 1 ? "shift" : "shifts"}</span>
+      </div>
+      {viewMode === "week" ? (
+        <>
+          <div className="space-y-3 lg:hidden">
+            {days.map((day, index) => {
+              const calendarDay = calendarByDate.get(day);
+              const dayShifts = shiftsByDate.get(day) || [];
+              const dayHours = dayShifts.reduce(
+                (total, shift) => total + shiftDurationHours(shift.starts_at, shift.ends_at),
+                0,
+              );
+              const date = dateFromString(day);
+              const isToday = day === dateString(new Date());
+              return (
+                <section key={day} className={`overflow-hidden rounded-xl border bg-white ${calendarDay?.holiday_name ? "border-red-300" : "border-neutral-200"}`}>
+                  <header className={`border-b px-4 py-3 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-sky-100 bg-sky-50" : "border-neutral-100 bg-neutral-50"}`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className={`text-xs font-bold uppercase tracking-wide ${isToday ? "text-sky-700" : "text-neutral-500"}`}>{isToday ? "Today · " : ""}{WEEKDAYS[index]}</p>
+                        <p className="mt-1 font-bold text-neutral-900">{date.toLocaleDateString([], { month: "long", day: "numeric" })}</p>
+                        {calendarDay?.holiday_name && <p className="mt-1 text-sm font-bold text-red-700">{calendarDay.holiday_name}</p>}
+                      </div>
+                      <p className="max-w-[45%] text-right text-xs font-medium text-neutral-500">
+                        {calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at
+                          ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}`
+                          : "Hours not set"}
+                      </p>
+                    </div>
+                  </header>
+                  <div className="space-y-2 p-3">
+                    {dayShifts.length === 0 ? <p className="py-3 text-center text-sm text-neutral-400">No shift</p>
+                      : dayShifts.map((shift) => (
+                        <article key={shift.id} className={`rounded-md border-l-4 px-3 py-3 text-sm leading-tight ${shiftCardColors(shift.position_name, false, false)}`}>
+                          <p className="font-bold">{displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
+                          <p className="mt-1 font-semibold uppercase tracking-wide">{shift.position_name}</p>
+                          <p className="mt-1">{shiftDurationHours(shift.starts_at, shift.ends_at).toFixed(2)} hrs</p>
+                          {shift.coworkers.length > 0 ? (
+                            <details className="mt-2 border-t border-current/15 pt-2">
+                              <summary className="cursor-pointer py-1 font-semibold">Working with {shift.coworkers.length}</summary>
+                              <ul className="mt-1 space-y-1">
+                                {shift.coworkers.map((coworker, coworkerIndex) => (
+                                  <li key={`${coworker.employee_name}-${coworker.starts_at}-${coworkerIndex}`}>
+                                    {coworker.employee_name} · {coworker.position_name}, {displayTime(coworker.starts_at)}–{displayTime(coworker.ends_at)}
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          ) : <p className="mt-2 text-neutral-700">No overlapping coworkers</p>}
+                        </article>
+                      ))}
+                  </div>
+                  {dayShifts.length > 0 && <footer className="border-t border-neutral-100 px-4 py-2 text-right text-sm font-bold text-neutral-600">Day total · {dayHours.toFixed(2)} hrs</footer>}
+                </section>
+              );
+            })}
+          </div>
+          <div className="hidden overflow-x-auto pb-2 lg:block">
+            <div className="grid min-w-[910px] grid-cols-7 gap-2">
+              {days.map((day, index) => {
+              const calendarDay = calendarByDate.get(day);
+              const dayShifts = shiftsByDate.get(day) || [];
+              const dayHours = dayShifts.reduce(
+                (total, shift) => total + shiftDurationHours(shift.starts_at, shift.ends_at),
+                0,
+              );
+              const date = dateFromString(day);
+              const isToday = day === dateString(new Date());
+              return (
+                <section key={day} className={`flex min-h-56 flex-col overflow-hidden rounded-xl border bg-white ${calendarDay?.holiday_name ? "border-red-300" : "border-neutral-200"}`}>
+                  <header className={`min-h-[108px] border-b px-2.5 py-3 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-sky-100 bg-sky-50" : "border-neutral-100 bg-neutral-50"}`}>
+                    <p className={`text-[11px] font-bold uppercase tracking-wide ${isToday ? "text-sky-700" : "text-neutral-500"}`}>{isToday ? "Today · " : ""}{WEEKDAYS[index]}</p>
+                    <p className="mt-1 flex items-baseline gap-1 font-bold text-neutral-900">
+                      <span className="text-xl leading-none">{date.getDate()}</span>
+                      <span className="text-xs font-medium text-neutral-500">{date.toLocaleDateString([], { month: "short" })}</span>
+                    </p>
+                    {calendarDay?.holiday_name && <p className="mt-1 truncate text-[10px] font-bold text-red-700" title={calendarDay.holiday_name}>{calendarDay.holiday_name}</p>}
+                    <p className="mt-1 text-[10px] font-medium text-neutral-500">
+                      {calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at
+                        ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}`
+                        : "Hours not set"}
+                    </p>
+                  </header>
+                  <div className="flex-1 space-y-2 p-2">
+                    {dayShifts.length === 0 ? <p className="py-3 text-center text-xs text-neutral-400">No shift</p>
+                      : dayShifts.map((shift) => (
+                        <article key={shift.id} className={`rounded-md border-l-[3px] px-2 py-2 text-[11px] leading-tight ${shiftCardColors(shift.position_name, false, false)}`}>
+                          <p className="font-bold">{displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
+                          <p className="mt-1 font-semibold uppercase tracking-wide">{shift.position_name}</p>
+                          <p className="mt-1">{shiftDurationHours(shift.starts_at, shift.ends_at).toFixed(2)} hrs</p>
+                          {shift.coworkers.length > 0 ? (
+                            <details className="mt-1 border-t border-current/15 pt-1">
+                              <summary className="cursor-pointer font-semibold">Working with {shift.coworkers.length}</summary>
+                              <ul className="mt-1 space-y-1">
+                                {shift.coworkers.map((coworker, index) => (
+                                  <li key={`${coworker.employee_name}-${coworker.starts_at}-${index}`}>
+                                    {coworker.employee_name} · {coworker.position_name}, {displayTime(coworker.starts_at)}–{displayTime(coworker.ends_at)}
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          ) : <p className="mt-1 text-neutral-700">No overlapping coworkers</p>}
+                        </article>
+                      ))}
+                  </div>
+                  {dayShifts.length > 0 && <footer className="border-t border-neutral-100 px-2 py-1.5 text-right text-[10px] font-bold text-neutral-600">Day total · {dayHours.toFixed(2)} hrs</footer>}
+                </section>
+              );
+            })}
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="space-y-3 lg:hidden">
+            {days.filter((day) => day >= currentMonth.start && day <= currentMonth.end).map((day) => {
+              const calendarDay = calendarByDate.get(day);
+              const dayShifts = shiftsByDate.get(day) || [];
+              const dayHours = dayShifts.reduce(
+                (total, shift) => total + shiftDurationHours(shift.starts_at, shift.ends_at),
+                0,
+              );
+              return (
+                <section key={day} className={`overflow-hidden rounded-xl border ${calendarDay?.holiday_name ? "border-red-300 bg-red-50/40" : "border-neutral-200 bg-white"}`}>
+                  <header className="flex items-start justify-between gap-3 border-b border-neutral-100 px-4 py-3">
+                    <div>
+                      <p className="text-sm font-bold text-neutral-900">{dateFromString(day).toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}</p>
+                      {calendarDay?.holiday_name && <p className="mt-1 text-sm font-bold text-red-700">{calendarDay.holiday_name}</p>}
+                    </div>
+                    <p className="text-right text-xs font-medium text-neutral-500">{calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}` : "Hours not set"}</p>
+                  </header>
+                  {dayShifts.length > 0 ? (
+                    <div className="space-y-2 p-3">
+                      {dayShifts.map((shift) => (
+                        <article key={shift.id} className={`rounded-md border-l-4 px-3 py-3 text-sm leading-tight ${shiftCardColors(shift.position_name, false, false)}`}>
+                          <p className="font-bold">{displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
+                          <p className="mt-1 font-semibold">{shift.position_name} · {shiftDurationHours(shift.starts_at, shift.ends_at).toFixed(2)} hrs</p>
+                        </article>
+                      ))}
+                    </div>
+                  ) : <p className="px-4 py-3 text-sm text-neutral-400">No shift</p>}
+                  {dayHours > 0 && <footer className="border-t border-neutral-100 px-4 py-2 text-right text-sm font-bold text-neutral-600">{dayHours.toFixed(2)} hrs total</footer>}
+                </section>
+              );
+            })}
+          </div>
+          <div className="hidden overflow-x-auto pb-2 lg:block">
+            <div className="min-w-[980px] overflow-hidden rounded-xl border border-neutral-200 bg-white">
+            <div className="grid grid-cols-7 border-b border-neutral-200 bg-neutral-50">
+              {WEEKDAYS.map((weekday) => <p key={weekday} className="px-2 py-3 text-center text-xs font-bold uppercase text-neutral-500">{weekday}</p>)}
+            </div>
+            <div className="grid grid-cols-7">
+              {days.map((day) => {
+                const calendarDay = calendarByDate.get(day);
+                const dayShifts = shiftsByDate.get(day) || [];
+                const isCurrentMonth = day >= currentMonth.start && day <= currentMonth.end;
+                const dayHours = dayShifts.reduce(
+                  (total, shift) => total + shiftDurationHours(shift.starts_at, shift.ends_at),
+                  0,
+                );
+                return (
+                  <section key={day} className={`min-h-36 border-b border-r border-neutral-100 p-2 ${calendarDay?.holiday_name ? "bg-red-50/70" : "bg-white"} ${isCurrentMonth ? "" : "opacity-50"}`}>
+                    <div className="flex items-start justify-between gap-1">
+                      <span className="text-sm font-bold text-neutral-800">{dateFromString(day).getDate()}</span>
+                      {calendarDay?.holiday_name && <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">{calendarDay.holiday_name}</span>}
+                    </div>
+                    <p className="mt-1 text-[10px] font-medium text-neutral-500">{calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}` : "Hours not set"}</p>
+                    <div className="mt-2 space-y-1">
+                      {dayShifts.map((shift) => (
+                        <div key={shift.id} className={`rounded border-l-[3px] px-1.5 py-1 text-[10px] leading-tight ${shiftCardColors(shift.position_name, false, false)}`}>
+                          <p className="font-bold">{displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
+                          <p className="font-semibold">{shift.position_name} · {shiftDurationHours(shift.starts_at, shift.ends_at).toFixed(2)} hrs</p>
+                        </div>
+                      ))}
+                    </div>
+                    {dayHours > 0 && <p className="mt-2 text-right text-[10px] font-bold text-neutral-600">{dayHours.toFixed(2)} hrs total</p>}
+                  </section>
+                );
+              })}
+            </div>
+          </div>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+function EmployeePublishedSchedule({ username }: { username: string }) {
+  const [weekStart, setWeekStart] = useState(() => sundayOf(new Date()));
+  const [viewMode, setViewMode] = useState<"week" | "month">("week");
+  const [shifts, setShifts] = useState<EmployeeScheduleShift[]>([]);
+  const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    const bounds = viewMode === "month"
+      ? monthGridBounds(weekStart)
+      : { start: weekStart, end: addDays(weekStart, 6) };
+    const weekStarts = viewMode === "month"
+      ? [...new Set(monthGridDates(weekStart).map((day) => sundayOf(dateFromString(day))))]
+      : [weekStart];
+    Promise.all([
+      apiRequest<CalendarDay[]>(`/api/calendar?start_date=${bounds.start}&end_date=${bounds.end}`),
+      Promise.all(weekStarts.map((start) =>
+        apiRequest<{ shifts: EmployeeScheduleShift[] }>(`/api/me/schedule?week_start=${start}`),
+      )),
+    ])
+      .then(([nextCalendarDays, schedules]) => {
+        if (cancelled) return;
+        setCalendarDays(nextCalendarDays);
+        setShifts(schedules.flatMap((schedule) => schedule.shifts));
+      })
+      .catch((caught) => { if (!cancelled) setError(caught instanceof Error ? caught.message : "Could not load your schedule."); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [weekStart, viewMode]);
+
+  const currentMonth = monthBounds(weekStart);
+  const periodShifts = viewMode === "week"
+    ? shifts
+    : shifts.filter((shift) => {
+      const day = shift.starts_at.slice(0, 10);
+      return day >= currentMonth.start && day <= currentMonth.end;
+    });
+  const scheduledHours = periodShifts.reduce(
+    (total, shift) => total + shiftDurationHours(shift.starts_at, shift.ends_at),
+    0,
+  );
+
+  return (
+    <section>
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+        <div><h2 className="text-2xl font-bold">My schedule</h2><p className="mt-1 text-sm text-neutral-500">See your shift times, assigned positions, hours and coworkers.</p></div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-lg border border-neutral-200 bg-white p-1">
+            {(["week", "month"] as const).map((mode) => (
+              <button key={mode} aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)} className={`rounded-md px-3 py-1.5 text-sm font-semibold capitalize ${viewMode === mode ? "bg-red-50 text-redcinema-700" : "text-neutral-500 hover:bg-neutral-50"}`}>View {mode}</button>
+            ))}
+          </div>
+          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, -7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).start, -1))))} aria-label={viewMode === "week" ? "Previous week" : "Previous month"} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold">‹</button>
+          <span className="min-w-[110px] text-center text-sm font-bold">{viewMode === "week" ? weekRange(weekStart) : monthLabel(weekStart)}</span>
+          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, 7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).end, 1))))} aria-label={viewMode === "week" ? "Next week" : "Next month"} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold">›</button>
+        </div>
+      </div>
+      {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      {loading ? <div className="rounded-xl border border-neutral-200 bg-white p-8 text-center text-neutral-500">Loading schedule...</div> : (
+        <>
+        <EmployeePaycheckEstimate
+          hours={scheduledHours}
+          periodLabel={viewMode === "week" ? "this week" : monthLabel(weekStart)}
+          storageKey={`red_cinemas_hourly_pay_${username}`}
+        />
+        <EmployeeScheduleCalendar
+          shifts={shifts}
+          calendarDays={calendarDays}
+          weekStart={weekStart}
+          viewMode={viewMode}
+        />
+        </>
+      )}
+    </section>
+  );
+}
+
+export function EmployeeOpenShifts() {
+  const [shifts, setShifts] = useState<OpenShift[]>([]);
+  const [requests, setRequests] = useState<OpenShiftRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [workingId, setWorkingId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function reload() {
+    const [nextShifts, nextRequests] = await Promise.all([
+      apiRequest<OpenShift[]>("/api/me/open-shifts"),
+      apiRequest<OpenShiftRequest[]>("/api/me/open-shift-requests"),
+    ]);
+    setShifts(nextShifts);
+    setRequests(nextRequests);
+  }
+
+  useEffect(() => {
+    reload()
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load open shifts."))
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function requestShift(shift: OpenShift) {
+    setWorkingId(shift.id);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest<OpenShiftRequest>(`/api/open-shifts/${shift.id}/requests`, {
+        method: "POST",
+      });
+      setNotice("Your request was sent to a manager for approval.");
+      await reload();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not request this shift.");
+    } finally {
+      setWorkingId(null);
+    }
+  }
+
+  return (
+    <section className="space-y-6">
+      <div>
+        <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Schedule</p>
+        <h1 className="mt-1 text-3xl font-bold">Open shifts</h1>
+        <p className="mt-1 text-neutral-500">Request an available Concessions or Ushers shift. A manager must approve it before it is added to your schedule.</p>
+      </div>
+      {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      {notice && <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <section className="rounded-xl border border-neutral-200 bg-white p-5">
+        <h2 className="text-lg font-bold">Available for you</h2>
+        {loading ? <p className="mt-4 text-sm text-neutral-500">Loading open shifts...</p>
+          : shifts.length === 0 ? <p className="mt-4 text-sm text-neutral-500">There are no open shifts matching your positions right now.</p>
+            : <div className="mt-4 divide-y divide-neutral-100">
+              {shifts.map((shift) => (
+                <article key={shift.id} className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center">
+                  <div>
+                    <p className="font-semibold">{displayDate(shift.starts_at.slice(0, 10))} · {displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
+                    <p className="text-sm text-neutral-500">{shift.position_name}</p>
+                  </div>
+                  <button
+                    disabled={workingId === shift.id || shift.request_status === "pending"}
+                    onClick={() => void requestShift(shift)}
+                    className="rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50"
+                  >
+                    {shift.request_status === "pending" ? "Request pending" : "Request shift"}
+                  </button>
+                </article>
+              ))}
+            </div>}
+      </section>
+      <section className="rounded-xl border border-neutral-200 bg-white p-5">
+        <h2 className="text-lg font-bold">Your open-shift requests</h2>
+        {loading ? <p className="mt-4 text-sm text-neutral-500">Loading requests...</p>
+          : requests.length === 0 ? <p className="mt-4 text-sm text-neutral-500">You have not requested an open shift.</p>
+            : <div className="mt-4 divide-y divide-neutral-100">
+              {requests.map((request) => (
+                <article key={request.id} className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center">
+                  <div>
+                    <p className="font-semibold">{displayDate(request.starts_at.slice(0, 10))} · {displayTime(request.starts_at)}–{displayTime(request.ends_at)}</p>
+                    <p className="text-sm text-neutral-500">{request.position_name}</p>
+                  </div>
+                  <span className="w-fit rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-semibold capitalize">{request.status.replace("_", " ")}</span>
+                </article>
+              ))}
+            </div>}
+      </section>
+    </section>
+  );
+}
+
+export function EmployeeShiftTrades() {
+  const [trades, setTrades] = useState<ShiftTrade[]>([]);
+  const [availableShifts, setAvailableShifts] = useState<TradeShiftOption[]>([]);
+  const [swapOptions, setSwapOptions] = useState<Record<number, TradeShiftOption[]>>({});
+  const [selectedSwap, setSelectedSwap] = useState<Record<number, number>>({});
+  const [loading, setLoading] = useState(true);
+  const [loadingSwapId, setLoadingSwapId] = useState<number | null>(null);
+  const [workingId, setWorkingId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  async function reload() {
+    const [nextTrades, nextShifts] = await Promise.all([
+      apiRequest<ShiftTrade[]>("/api/me/shift-trades"),
+      apiRequest<TradeShiftOption[]>("/api/me/shift-trades/available-shifts"),
+    ]);
+    setTrades(nextTrades);
+    setAvailableShifts(nextShifts);
+  }
+
+  useEffect(() => {
+    reload()
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load shift trades."))
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function createTrade(shift: TradeShiftOption, kind: "offer" | "swap") {
+    setWorkingId(shift.id);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest<ShiftTrade>("/api/me/shift-trades", {
+        method: "POST",
+        body: JSON.stringify({ shift_id: shift.id, kind }),
+      });
+      setNotice(kind === "offer" ? "Your shift was offered to coworkers." : "Your swap request was posted.");
+      await reload();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not post this shift trade.");
+    } finally {
+      setWorkingId(null);
+    }
+  }
+
+  async function loadSwapOptions(trade: ShiftTrade) {
+    setLoadingSwapId(trade.id);
+    setError("");
+    try {
+      const options = await apiRequest<TradeShiftOption[]>(
+        `/api/me/shift-trades/${trade.id}/swap-options`,
+      );
+      setSwapOptions((current) => ({ ...current, [trade.id]: options }));
+      if (options.length === 1) {
+        setSelectedSwap((current) => ({ ...current, [trade.id]: options[0].id }));
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not load your eligible shifts.");
+    } finally {
+      setLoadingSwapId(null);
+    }
+  }
+
+  async function respond(trade: ShiftTrade, accepted: boolean) {
+    setWorkingId(trade.id);
+    setError("");
+    setNotice("");
+    try {
+      const tradeShiftId = selectedSwap[trade.id];
+      if (accepted && trade.kind === "swap" && !tradeShiftId) {
+        setError("Choose one of your shifts to swap.");
+        return;
+      }
+      await apiRequest<ShiftTrade>(`/api/me/shift-trades/${trade.id}/response`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          accepted,
+          ...(accepted && trade.kind === "swap" ? { trade_shift_id: tradeShiftId } : {}),
+        }),
+      });
+      setNotice(accepted ? "Your response was sent to the manager for approval." : "You declined the request.");
+      await reload();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not respond to this shift trade.");
+    } finally {
+      setWorkingId(null);
+    }
+  }
+
+  async function cancel(trade: ShiftTrade) {
+    setWorkingId(trade.id);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest<ShiftTrade>(`/api/me/shift-trades/${trade.id}/cancel`, { method: "PATCH" });
+      setNotice("Your request was cancelled.");
+      await reload();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not cancel this request.");
+    } finally {
+      setWorkingId(null);
+    }
+  }
+
+  const board = trades.filter((trade) => trade.can_respond);
+  const myRequests = trades.filter((trade) => !trade.can_respond);
+  return (
+    <section className="space-y-6">
+      <div>
+        <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Schedule</p>
+        <h1 className="mt-1 text-3xl font-bold">Shift trades</h1>
+        <p className="mt-1 text-neutral-500">Offer a shift or request a swap. A manager approves all changes before the schedule updates.</p>
+      </div>
+      {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      {notice && <p role="status" className="rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <section className="rounded-xl border border-neutral-200 bg-white p-5">
+        <h2 className="text-lg font-bold">Your upcoming shifts</h2>
+        <p className="mt-1 text-sm text-neutral-500">Only future shifts without another pending request are available.</p>
+        {loading ? <p className="mt-4 text-sm text-neutral-500">Loading shifts...</p>
+          : availableShifts.length === 0 ? <p className="mt-4 text-sm text-neutral-500">No available upcoming shifts to trade.</p>
+            : <div className="mt-4 divide-y divide-neutral-100">
+              {availableShifts.map((shift) => (
+                <article key={shift.id} className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center">
+                  <div>
+                    <p className="font-semibold">{displayDate(shift.starts_at.slice(0, 10))} · {displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
+                    <p className="text-sm text-neutral-500">{shift.position_name}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button disabled={workingId === shift.id} onClick={() => void createTrade(shift, "offer")} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-60">Offer for coverage</button>
+                    <button disabled={workingId === shift.id} onClick={() => void createTrade(shift, "swap")} className="rounded-lg bg-redcinema-600 px-3 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">Request a swap</button>
+                  </div>
+                </article>
+              ))}
+            </div>}
+      </section>
+      <section className="rounded-xl border border-neutral-200 bg-white p-5">
+        <h2 className="text-lg font-bold">Available from coworkers</h2>
+        {loading ? <p className="mt-4 text-sm text-neutral-500">Loading requests...</p>
+          : board.length === 0 ? <p className="mt-4 text-sm text-neutral-500">No coworker shift requests are available.</p>
+            : <div className="mt-4 divide-y divide-neutral-100">
+              {board.map((trade) => (
+                <article key={trade.id} className="py-4">
+                  <p className="font-semibold">{trade.requester_name} {trade.kind === "offer" ? "offered a shift" : "requested a swap"}</p>
+                  <p className="mt-1 text-sm text-neutral-600">{displayDate(trade.starts_at.slice(0, 10))} · {displayTime(trade.starts_at)}–{displayTime(trade.ends_at)} · {trade.position_name}</p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {trade.kind === "swap" && swapOptions[trade.id] === undefined && (
+                      <button disabled={loadingSwapId === trade.id} onClick={() => void loadSwapOptions(trade)} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-60">{loadingSwapId === trade.id ? "Loading..." : "Choose your shift"}</button>
+                    )}
+                    {trade.kind === "swap" && swapOptions[trade.id] && (
+                      <select
+                        aria-label={`Choose your shift for swap ${trade.id}`}
+                        value={selectedSwap[trade.id] || ""}
+                        onChange={(event) => setSelectedSwap((current) => ({ ...current, [trade.id]: Number(event.target.value) }))}
+                        className="rounded-lg border border-neutral-300 px-3 py-2 text-sm"
+                      >
+                        <option value="">Choose your shift</option>
+                        {swapOptions[trade.id].map((option) => (
+                          <option key={option.id} value={option.id}>{displayDate(option.starts_at.slice(0, 10))} · {displayTime(option.starts_at)}–{displayTime(option.ends_at)} · {option.position_name}</option>
+                        ))}
+                      </select>
+                    )}
+                    {trade.kind === "swap" && swapOptions[trade.id]?.length === 0 && <span className="text-sm text-neutral-500">No eligible shifts to swap this week.</span>}
+                    <button disabled={workingId === trade.id || (trade.kind === "swap" && !selectedSwap[trade.id])} onClick={() => void respond(trade, true)} className="rounded-lg bg-redcinema-600 px-3 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50">{trade.kind === "offer" ? "Take shift" : "Accept swap"}</button>
+                    <button disabled={workingId === trade.id} onClick={() => void respond(trade, false)} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">Decline</button>
+                  </div>
+                </article>
+              ))}
+            </div>}
+      </section>
+      <section className="rounded-xl border border-neutral-200 bg-white p-5">
+        <h2 className="text-lg font-bold">Your requests</h2>
+        {loading ? <p className="mt-4 text-sm text-neutral-500">Loading requests...</p>
+          : myRequests.length === 0 ? <p className="mt-4 text-sm text-neutral-500">You have no shift-trade requests.</p>
+            : <div className="mt-4 divide-y divide-neutral-100">
+              {myRequests.map((trade) => (
+                <article key={trade.id} className="flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center">
+                  <div>
+                    <p className="font-semibold">{trade.kind === "offer" ? "Shift offered for coverage" : "Swap requested"} · {displayDate(trade.starts_at.slice(0, 10))}</p>
+                    <p className="mt-1 text-sm text-neutral-600">{displayTime(trade.starts_at)}–{displayTime(trade.ends_at)} · {trade.position_name}</p>
+                    {trade.status === "pending_manager" && trade.accepted_by_name && <p className="mt-1 text-sm text-neutral-500">Accepted by {trade.accepted_by_name}; waiting for manager approval.</p>}
+                    {trade.kind === "swap" && trade.trade_starts_at && <p className="mt-1 text-sm text-neutral-500">Proposed swap: {displayDate(trade.trade_starts_at.slice(0, 10))} · {displayTime(trade.trade_starts_at)}–{displayTime(trade.trade_ends_at || trade.trade_starts_at)}.</p>}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-semibold capitalize">{trade.status.replace("_", " ")}</span>
+                    {trade.can_cancel && <button disabled={workingId === trade.id} onClick={() => void cancel(trade)} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">Cancel</button>}
+                  </div>
+                </article>
+              ))}
+            </div>}
+      </section>
+    </section>
+  );
+}
+
+export function EmployeeScheduling({ username }: { username: string }) {
+  const [section, setSection] = useState<"schedule" | "open-shifts" | "availability" | "time-off" | "shift-trades">("schedule");
+  const tabs = [
+    ["schedule", "My schedule"],
+    ["open-shifts", "Open shifts"],
+    ["availability", "Availability"],
+    ["shift-trades", "Shift trades"],
+    ["time-off", "Time off"],
+  ] as const;
+  return (
+    <main className="min-h-screen bg-neutral-100">
+      <header className="border-b border-neutral-200 bg-white px-5 py-4">
+        <div className="mx-auto flex max-w-5xl items-center justify-between">
+          <div><p className="font-black">RED CINEMAS</p><p className="text-xs text-neutral-500">Employee workspace</p></div>
+          <div className="flex items-center gap-4"><span className="hidden text-sm text-neutral-500 sm:inline">Hi, {username}</span><button onClick={() => { localStorage.removeItem("red_cinemas_token"); localStorage.removeItem("red_cinemas_role"); window.location.reload(); }} className="rounded-lg border border-neutral-200 px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Sign out</button></div>
+        </div>
+      </header>
+      <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+        <nav className="mb-6 flex gap-1 overflow-x-auto rounded-xl border border-neutral-200 bg-white p-1" aria-label="Employee workspace sections">
+          {tabs.map(([value, label]) => <button key={value} onClick={() => setSection(value)} aria-pressed={section === value} className={`whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-semibold ${section === value ? "bg-red-50 text-redcinema-700" : "text-neutral-500 hover:bg-neutral-50"}`}>{label}</button>)}
+        </nav>
+        {section === "schedule" ? <EmployeePublishedSchedule username={username} />
+          : section === "open-shifts" ? <EmployeeOpenShifts />
+            : section === "availability" ? <EmployeeAvailability />
+            : section === "shift-trades" ? <EmployeeShiftTrades />
+              : <EmployeeTimeOff />}
+      </div>
+    </main>
+  );
+}

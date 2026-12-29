@@ -1,0 +1,1 @@
+"""Red Cinemas backend application."""

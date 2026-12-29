@@ -1,0 +1,601 @@
+from datetime import date, datetime, time, timedelta
+
+from app.main import seed_database
+from app.models import (
+    EmployeeProfile,
+    Position,
+    Schedule,
+    ScheduleStatus,
+    Shift,
+    User,
+    UserRole,
+)
+from app.security import hash_password
+
+
+def test_manager_builds_publishes_schedule_and_employee_sees_coworkers(client, db):
+    seed_database(db)
+    position = db.query(Position).filter(Position.name == "Concessions").one()
+    sam = EmployeeProfile(
+        first_name="Sam",
+        last_name="Rivera",
+        positions=[position],
+    )
+    taylor = EmployeeProfile(
+        first_name="Taylor",
+        last_name="Morgan",
+        positions=[position],
+    )
+    db.add_all([sam, taylor])
+    db.flush()
+    db.add_all([
+        User(
+            username="sam",
+            email="sam@example.com",
+            password_hash=hash_password("Employee123!"),
+            role=UserRole.EMPLOYEE,
+            employee_profile=sam,
+        ),
+        User(
+            username="taylor",
+            email="taylor@example.com",
+            password_hash=hash_password("Employee123!"),
+            role=UserRole.EMPLOYEE,
+            employee_profile=taylor,
+        ),
+    ])
+    db.commit()
+
+    manager_login = client.post(
+        "/api/auth/login",
+        json={"username": "manager", "password": "Manager123!"},
+    )
+    manager_headers = {"Authorization": f"Bearer {manager_login.json()['access_token']}"}
+    sam_login = client.post(
+        "/api/auth/login",
+        json={"username": "sam", "password": "Employee123!"},
+    )
+    sam_headers = {"Authorization": f"Bearer {sam_login.json()['access_token']}"}
+
+    employee_calendar = client.get(
+        "/api/calendar?start_date=2026-01-04&end_date=2026-01-10",
+        headers=sam_headers,
+    )
+    assert employee_calendar.status_code == 200
+    assert employee_calendar.json()[0]["opens_at"].startswith("11:00")
+
+    availability = [
+        {
+            "weekday": weekday,
+            "available": weekday in (0, 2),
+            "start_time": "10:00" if weekday == 0 else None,
+            "end_time": "14:00" if weekday == 0 else None,
+        }
+        for weekday in range(7)
+    ]
+    availability_response = client.put(
+        "/api/me/availability",
+        headers=sam_headers,
+        json={"rules": availability},
+    )
+    assert availability_response.status_code == 200
+    assert availability_response.json()["configured"] is True
+
+    week_start = "2026-01-04"
+    schedule_response = client.get(
+        f"/api/schedules?week_start={week_start}",
+        headers=manager_headers,
+    )
+    assert schedule_response.status_code == 200
+    schedule_id = schedule_response.json()["id"]
+    assert client.get(
+        f"/api/me/schedule?week_start={week_start}",
+        headers=sam_headers,
+    ).json()["shifts"] == []
+
+    sam_shift = {
+        "employee_profile_id": sam.id,
+        "position_id": position.id,
+        "starts_at": "2026-01-04T10:00",
+        "ends_at": "2026-01-04T12:00",
+    }
+    first_shift = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json=sam_shift,
+    )
+    assert first_shift.status_code == 201
+
+    coworker_shift = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json={
+            **sam_shift,
+            "employee_profile_id": taylor.id,
+            "starts_at": "2026-01-04T11:00",
+            "ends_at": "2026-01-04T13:00",
+        },
+    )
+    assert coworker_shift.status_code == 201
+
+    overlap = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json={
+            **sam_shift,
+            "starts_at": "2026-01-04T11:30",
+            "ends_at": "2026-01-04T13:00",
+        },
+    )
+    assert overlap.status_code == 409
+    assert "overlapping" in overlap.json()["detail"]
+
+    outside_availability = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json={
+            **sam_shift,
+            "starts_at": "2026-01-04T15:00",
+            "ends_at": "2026-01-04T16:00",
+        },
+    )
+    assert outside_availability.status_code == 409
+    assert outside_availability.json()["detail"]["code"] == "availability_warning"
+
+    override = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json={
+            **sam_shift,
+            "starts_at": "2026-01-04T15:00",
+            "ends_at": "2026-01-04T16:00",
+            "override_availability": True,
+        },
+    )
+    assert override.status_code == 201
+    assert override.json()["availability_warning"] is True
+
+    open_availability_shift = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json={
+            **sam_shift,
+            "starts_at": "2026-01-06T20:00",
+            "ends_at": "2026-01-06T21:00",
+        },
+    )
+    assert open_availability_shift.status_code == 201
+    assert open_availability_shift.json()["availability_warning"] is False
+
+    conflicting_time_off = client.post(
+        "/api/time-off",
+        headers=sam_headers,
+        json={"start_date": week_start, "end_date": week_start},
+    )
+    review_conflicting = client.patch(
+        f"/api/time-off/{conflicting_time_off.json()['id']}",
+        headers=manager_headers,
+        json={"status": "approved"},
+    )
+    assert review_conflicting.status_code == 409
+
+    approved_time_off = client.post(
+        "/api/time-off",
+        headers=sam_headers,
+        json={"start_date": "2026-01-05", "end_date": "2026-01-05"},
+    )
+    approved_review = client.patch(
+        f"/api/time-off/{approved_time_off.json()['id']}",
+        headers=manager_headers,
+        json={"status": "approved"},
+    )
+    assert approved_review.status_code == 200
+    blocked_shift = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json={
+            **sam_shift,
+            "starts_at": "2026-01-05T10:00",
+            "ends_at": "2026-01-05T12:00",
+            "override_availability": True,
+        },
+    )
+    assert blocked_shift.status_code == 409
+    assert "approved time off" in blocked_shift.json()["detail"]
+
+    published = client.post(
+        f"/api/schedules/{schedule_id}/publish",
+        headers=manager_headers,
+    )
+    assert published.status_code == 200
+    employee_schedule = client.get(
+        f"/api/me/schedule?week_start={week_start}",
+        headers=sam_headers,
+    )
+    assert employee_schedule.status_code == 200
+    assert len(employee_schedule.json()["shifts"]) == 3
+    assert employee_schedule.json()["shifts"][0]["coworkers"][0]["employee_name"] == "Taylor Morgan"
+
+
+def test_employees_can_offer_and_swap_published_shifts_with_manager_approval(client, db):
+    seed_database(db)
+    position = db.query(Position).filter(Position.name == "Concessions").one()
+    sam = EmployeeProfile(first_name="Sam", last_name="Rivera", positions=[position])
+    taylor = EmployeeProfile(first_name="Taylor", last_name="Morgan", positions=[position])
+    db.add_all([sam, taylor])
+    db.flush()
+    db.add_all([
+        User(
+            username="sam",
+            email="sam@example.com",
+            password_hash=hash_password("Employee123!"),
+            role=UserRole.EMPLOYEE,
+            employee_profile=sam,
+        ),
+        User(
+            username="taylor",
+            email="taylor@example.com",
+            password_hash=hash_password("Employee123!"),
+            role=UserRole.EMPLOYEE,
+            employee_profile=taylor,
+        ),
+    ])
+    today = date.today()
+    days_until_sunday = (6 - today.weekday()) % 7
+    first_week = today + timedelta(days=days_until_sunday + 7)
+    offer_schedule = Schedule(week_start=first_week, status=ScheduleStatus.PUBLISHED)
+    swap_schedule = Schedule(
+        week_start=first_week + timedelta(days=7),
+        status=ScheduleStatus.PUBLISHED,
+    )
+    db.add_all([offer_schedule, swap_schedule])
+    db.flush()
+    offer_shift = Shift(
+        schedule=offer_schedule,
+        employee=sam,
+        position=position,
+        starts_at=datetime.combine(first_week, time(10)),
+        ends_at=datetime.combine(first_week, time(14)),
+    )
+    sam_swap_shift = Shift(
+        schedule=swap_schedule,
+        employee=sam,
+        position=position,
+        starts_at=datetime.combine(swap_schedule.week_start, time(10)),
+        ends_at=datetime.combine(swap_schedule.week_start, time(14)),
+    )
+    taylor_swap_shift = Shift(
+        schedule=swap_schedule,
+        employee=taylor,
+        position=position,
+        starts_at=datetime.combine(swap_schedule.week_start, time(15)),
+        ends_at=datetime.combine(swap_schedule.week_start, time(19)),
+    )
+    db.add_all([offer_shift, sam_swap_shift, taylor_swap_shift])
+    db.commit()
+
+    manager_login = client.post(
+        "/api/auth/login",
+        json={"username": "manager", "password": "Manager123!"},
+    )
+    manager_headers = {"Authorization": f"Bearer {manager_login.json()['access_token']}"}
+    sam_login = client.post(
+        "/api/auth/login",
+        json={"username": "sam", "password": "Employee123!"},
+    )
+    sam_headers = {"Authorization": f"Bearer {sam_login.json()['access_token']}"}
+    taylor_login = client.post(
+        "/api/auth/login",
+        json={"username": "taylor", "password": "Employee123!"},
+    )
+    taylor_headers = {"Authorization": f"Bearer {taylor_login.json()['access_token']}"}
+
+    offered = client.post(
+        "/api/me/shift-trades",
+        headers=sam_headers,
+        json={"shift_id": offer_shift.id, "kind": "offer"},
+    )
+    assert offered.status_code == 201
+    available_offer = client.get("/api/me/shift-trades", headers=taylor_headers)
+    offered_request = next(
+        request for request in available_offer.json() if request["id"] == offered.json()["id"]
+    )
+    assert offered_request["can_respond"] is True
+    accepted_offer = client.patch(
+        f"/api/me/shift-trades/{offered.json()['id']}/response",
+        headers=taylor_headers,
+        json={"accepted": True},
+    )
+    assert accepted_offer.status_code == 200
+    assert accepted_offer.json()["status"] == "pending_manager"
+    approved_offer = client.patch(
+        f"/api/shift-trades/{offered.json()['id']}",
+        headers=manager_headers,
+        json={"status": "approved"},
+    )
+    assert approved_offer.status_code == 200
+    db.refresh(offer_shift)
+    assert offer_shift.employee_profile_id == taylor.id
+
+    swap = client.post(
+        "/api/me/shift-trades",
+        headers=sam_headers,
+        json={"shift_id": sam_swap_shift.id, "kind": "swap"},
+    )
+    assert swap.status_code == 201
+    swap_options = client.get(
+        f"/api/me/shift-trades/{swap.json()['id']}/swap-options",
+        headers=taylor_headers,
+    )
+    assert [option["id"] for option in swap_options.json()] == [taylor_swap_shift.id]
+    accepted_swap = client.patch(
+        f"/api/me/shift-trades/{swap.json()['id']}/response",
+        headers=taylor_headers,
+        json={"accepted": True, "trade_shift_id": taylor_swap_shift.id},
+    )
+    assert accepted_swap.status_code == 200
+    assert accepted_swap.json()["status"] == "pending_manager"
+    approved_swap = client.patch(
+        f"/api/shift-trades/{swap.json()['id']}",
+        headers=manager_headers,
+        json={"status": "approved"},
+    )
+    assert approved_swap.status_code == 200
+    db.refresh(sam_swap_shift)
+    db.refresh(taylor_swap_shift)
+    assert sam_swap_shift.employee_profile_id == taylor.id
+    assert taylor_swap_shift.employee_profile_id == sam.id
+
+
+def test_manager_posts_open_shift_for_qualified_employees_to_request(client, db):
+    seed_database(db)
+    concessions = db.query(Position).filter(Position.name == "Concessions").one()
+    manager_position = db.query(Position).filter(Position.name == "Manager").one()
+    sam = EmployeeProfile(first_name="Sam", last_name="Rivera", positions=[concessions])
+    taylor = EmployeeProfile(first_name="Taylor", last_name="Morgan", positions=[concessions])
+    db.add_all([sam, taylor])
+    db.flush()
+    db.add_all([
+        User(
+            username="sam",
+            email="sam@example.com",
+            password_hash=hash_password("Employee123!"),
+            role=UserRole.EMPLOYEE,
+            employee_profile=sam,
+        ),
+        User(
+            username="taylor",
+            email="taylor@example.com",
+            password_hash=hash_password("Employee123!"),
+            role=UserRole.EMPLOYEE,
+            employee_profile=taylor,
+        ),
+    ])
+    db.commit()
+
+    manager_login = client.post(
+        "/api/auth/login",
+        json={"username": "manager", "password": "Manager123!"},
+    )
+    manager_headers = {"Authorization": f"Bearer {manager_login.json()['access_token']}"}
+    sam_login = client.post(
+        "/api/auth/login",
+        json={"username": "sam", "password": "Employee123!"},
+    )
+    sam_headers = {"Authorization": f"Bearer {sam_login.json()['access_token']}"}
+    taylor_login = client.post(
+        "/api/auth/login",
+        json={"username": "taylor", "password": "Employee123!"},
+    )
+    taylor_headers = {"Authorization": f"Bearer {taylor_login.json()['access_token']}"}
+
+    today = date.today()
+    days_until_sunday = (6 - today.weekday()) % 7
+    week_start = today + timedelta(days=days_until_sunday + 7)
+    schedule_response = client.get(
+        f"/api/schedules?week_start={week_start}",
+        headers=manager_headers,
+    )
+    schedule_id = schedule_response.json()["id"]
+    open_shift_response = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json={
+            "position_id": concessions.id,
+            "starts_at": f"{week_start}T10:00",
+            "ends_at": f"{week_start}T14:00",
+        },
+    )
+    assert open_shift_response.status_code == 201
+    assert open_shift_response.json()["employee_name"] == "Open shift"
+    forbidden_manager_open_shift = client.post(
+        f"/api/schedules/{schedule_id}/shifts",
+        headers=manager_headers,
+        json={
+            "position_id": manager_position.id,
+            "starts_at": f"{week_start}T15:00",
+            "ends_at": f"{week_start}T19:00",
+        },
+    )
+    assert forbidden_manager_open_shift.status_code == 400
+
+    published = client.post(f"/api/schedules/{schedule_id}/publish", headers=manager_headers)
+    assert published.status_code == 200
+    sam_open_shifts = client.get("/api/me/open-shifts", headers=sam_headers)
+    assert len(sam_open_shifts.json()) == 1
+    assert sam_open_shifts.json()[0]["position_name"] == "Concessions"
+    assert sam_open_shifts.json()[0]["starts_at"].startswith(f"{week_start}T10:00")
+    assert client.get("/api/me/open-shifts", headers=manager_headers).status_code == 403
+
+    shift_id = open_shift_response.json()["id"]
+    sam_request = client.post(
+        f"/api/open-shifts/{shift_id}/requests",
+        headers=sam_headers,
+    )
+    taylor_request = client.post(
+        f"/api/open-shifts/{shift_id}/requests",
+        headers=taylor_headers,
+    )
+    assert sam_request.status_code == 201
+    assert taylor_request.status_code == 201
+    pending = client.get("/api/open-shift-requests", headers=manager_headers)
+    assert len(pending.json()) == 2
+    approved = client.patch(
+        f"/api/open-shift-requests/{sam_request.json()['id']}",
+        headers=manager_headers,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+    db.refresh(db.get(Shift, shift_id))
+    assert db.get(Shift, shift_id).employee_profile_id == sam.id
+    taylor_requests = client.get("/api/me/open-shift-requests", headers=taylor_headers)
+    assert taylor_requests.json()[0]["status"] == "not_selected"
+
+
+def test_operating_hours_holidays_and_week_overrides_appear_on_calendar(client, db):
+    seed_database(db)
+    manager_login = client.post(
+        "/api/auth/login",
+        json={"username": "manager", "password": "Manager123!"},
+    )
+    headers = {"Authorization": f"Bearer {manager_login.json()['access_token']}"}
+
+    calendar = client.get(
+        "/api/calendar?start_date=2026-12-27&end_date=2027-01-02",
+        headers=headers,
+    )
+    assert calendar.status_code == 200
+    days = {day["service_date"]: day for day in calendar.json()}
+    assert days["2026-12-31"]["holiday_name"] == "New Year's Eve"
+    assert days["2027-01-01"]["holiday_name"] == "New Year's Day"
+    assert days["2026-12-31"]["opens_at"].startswith("13:00")
+    assert days["2026-12-31"]["closes_at"].startswith("21:00")
+    assert days["2027-01-01"]["opens_at"].startswith("12:30")
+    assert days["2027-01-01"]["closes_at"].startswith("21:50")
+    regular_hours = client.get("/api/operating-hours", headers=headers)
+    assert regular_hours.status_code == 200
+    assert len(regular_hours.json()) == 7
+    assert regular_hours.json()[0]["opens_at"].startswith("11:00")
+
+    weekly_schedule = client.get(
+        "/api/schedules?week_start=2026-12-27",
+        headers=headers,
+    )
+    month_schedules = client.get(
+        "/api/schedules/range?start_date=2026-12-27&end_date=2027-01-02",
+        headers=headers,
+    )
+    assert month_schedules.status_code == 200
+    assert weekly_schedule.json()["id"] in {schedule["id"] for schedule in month_schedules.json()}
+
+    weekly = client.get(
+        "/api/operating-hours/week?week_start=2026-12-27",
+        headers=headers,
+    )
+    assert weekly.status_code == 200
+    updated_days = weekly.json()["days"]
+    custom_day = next(day for day in updated_days if day["service_date"] == "2026-12-31")
+    assert custom_day["is_override"] is True
+    custom_day["closes_at"] = "22:00"
+    saved_week = client.put(
+        "/api/operating-hours/week",
+        headers=headers,
+        json={"week_start": "2026-12-27", "days": updated_days},
+    )
+    assert saved_week.status_code == 200
+    updated_calendar = client.get(
+        "/api/calendar?start_date=2026-12-31&end_date=2026-12-31",
+        headers=headers,
+    )
+    assert updated_calendar.json()[0]["closes_at"].startswith("22:00")
+
+    added_holiday = client.post(
+        "/api/holidays",
+        headers=headers,
+        json={"holiday_date": "2026-12-30", "name": "Team Celebration"},
+    )
+    assert added_holiday.status_code == 201
+    assert added_holiday.json()["is_default"] is False
+    marked_calendar = client.get(
+        "/api/calendar?start_date=2026-12-30&end_date=2026-12-30",
+        headers=headers,
+    )
+    assert marked_calendar.json()[0]["holiday_name"] == "Team Celebration"
+    deleted = client.delete(f"/api/holidays/{added_holiday.json()['id']}", headers=headers)
+    assert deleted.status_code == 204
+
+    built_in = next(
+        holiday for holiday in client.get(
+            "/api/holidays?start_date=2026-12-31&end_date=2026-12-31",
+            headers=headers,
+        ).json()
+        if holiday["name"] == "New Year's Eve"
+    )
+    cannot_delete_builtin = client.delete(f"/api/holidays/{built_in['id']}", headers=headers)
+    assert cannot_delete_builtin.status_code == 409
+
+
+def test_manager_copies_shifts_to_an_empty_next_week(client, db):
+    seed_database(db)
+    concessions = db.query(Position).filter(Position.name == "Concessions").one()
+    manager_login = client.post(
+        "/api/auth/login",
+        json={"username": "manager", "password": "Manager123!"},
+    )
+    headers = {"Authorization": f"Bearer {manager_login.json()['access_token']}"}
+
+    source = client.get("/api/schedules?week_start=2026-01-04", headers=headers).json()
+    source_shift = client.post(
+        f"/api/schedules/{source['id']}/shifts",
+        headers=headers,
+        json={
+            "position_id": concessions.id,
+            "starts_at": "2026-01-04T10:00",
+            "ends_at": "2026-01-04T14:00",
+        },
+    )
+    assert source_shift.status_code == 201
+
+    copied = client.post(
+        f"/api/schedules/{source['id']}/copy-next-week",
+        headers=headers,
+    )
+    assert copied.status_code == 200
+    assert copied.json()["week_start"] == "2026-01-11"
+    assert copied.json()["status"] == "DRAFT"
+    assert len(copied.json()["shifts"]) == 1
+    assert copied.json()["shifts"][0]["starts_at"].startswith("2026-01-11T10:00")
+    assert copied.json()["shifts"][0]["ends_at"].startswith("2026-01-11T14:00")
+
+
+def test_copy_schedule_refuses_to_overwrite_an_occupied_next_week(client, db):
+    seed_database(db)
+    concessions = db.query(Position).filter(Position.name == "Concessions").one()
+    manager_login = client.post(
+        "/api/auth/login",
+        json={"username": "manager", "password": "Manager123!"},
+    )
+    headers = {"Authorization": f"Bearer {manager_login.json()['access_token']}"}
+
+    source = client.get("/api/schedules?week_start=2026-01-04", headers=headers).json()
+    target = client.get("/api/schedules?week_start=2026-01-11", headers=headers).json()
+    for schedule_id, starts_at, ends_at in (
+        (source["id"], "2026-01-04T10:00", "2026-01-04T11:00"),
+        (target["id"], "2026-01-11T12:00", "2026-01-11T14:00"),
+    ):
+        created = client.post(
+            f"/api/schedules/{schedule_id}/shifts",
+            headers=headers,
+            json={"position_id": concessions.id, "starts_at": starts_at, "ends_at": ends_at},
+        )
+        assert created.status_code == 201
+
+    refused = client.post(
+        f"/api/schedules/{source['id']}/copy-next-week",
+        headers=headers,
+    )
+    assert refused.status_code == 409
+    assert "already has shifts" in refused.json()["detail"]
+    still_one_shift = client.get("/api/schedules?week_start=2026-01-11", headers=headers)
+    assert len(still_one_shift.json()["shifts"]) == 1
