@@ -1,4 +1,8 @@
+import os
 from collections.abc import Generator
+
+os.environ["APP_ENV"] = "test"
+os.environ["ENABLE_DEMO_SEED"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient

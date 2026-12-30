@@ -7,6 +7,7 @@ dependencies = [
   "fastapi>=0.115",
   "uvicorn[standard]>=0.34",
   "sqlalchemy>=2.0",
+  "psycopg[binary]>=3.2",
   "pydantic-settings>=2.7",
   "python-jose[cryptography]>=3.3",
   "argon2-cffi>=23.1",
@@ -23,3 +24,6 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.vercel]
+entrypoint = "app.main:app"

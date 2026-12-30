@@ -276,6 +276,13 @@ class RegisterRequest(BaseModel):
     email: Optional[EmailStr] = None
     password: str = Field(min_length=8, max_length=128)
 
+class InvitationCreate(BaseModel):
+    role: UserRole = UserRole.EMPLOYEE
+
+
+class ManagerProfileLinkRequest(BaseModel):
+    employee_profile_id: int = Field(gt=0)
+
 
 class TokenOut(BaseModel):
     access_token: str

@@ -5,26 +5,34 @@
 ```text
 backend/
   app/
-    api/
-      routers/
     core/
-    db/
-    models/
-    schemas/
-    services/
+    routers/
+    bootstrap_manager.py
+    db.py
+    models.py
+    schemas.py
+  alembic.ini
   migrations/
+    env.py
+    versions/
   tests/
 frontend/
   src/
-    components/
-    features/
-      auth/
-      employees/
-      dashboard/
+    App.tsx
+    Scheduling.tsx
     lib/
 ```
 
-This structure separates transport, domain models, persistence, and reusable UI features. SQLAlchemy models remain independent of SQLite-specific behavior so PostgreSQL can replace SQLite later.
+SQLAlchemy models are shared by local SQLite and production PostgreSQL. `DATABASE_URL` selects the application database; PostgreSQL URLs are normalized to the psycopg 3 driver.
+
+## Persistence and deployment
+
+- Local development defaults to `backend/red_cinemas.db` and keeps its existing auto-create/seed behavior.
+- Production requires PostgreSQL, a unique JWT secret, exact HTTPS CORS origins, and disabled demo seeding. Vercel deployments do not create tables or seed demo accounts in the application lifespan.
+- Alembic migrations run explicitly with `DATABASE_URL_UNPOOLED` when set, so Neon schema changes use the direct connection rather than a pooled application connection.
+- The initial migration creates the current model schema. Its downgrade intentionally refuses to drop tables; database teardown requires a separate, reviewed plan.
+- `scripts/copy_sqlite_to_postgres.py` validates the model schema, requires an empty migrated target, copies rows in dependency order within a transaction, advances PostgreSQL sequences, and leaves the SQLite source untouched.
+- The FastAPI Vercel project uses `backend` as its root and `app.main:app` as its entrypoint. The Vite project uses `frontend` as its root and points `VITE_API_URL` at the backend deployment.
 
 ## Initial database models
 
@@ -33,7 +41,7 @@ This structure separates transport, domain models, persistence, and reusable UI 
 | User | One-to-one with EmployeeProfile; role is MANAGER or EMPLOYEE |
 | EmployeeProfile | Belongs to an optional User; has positions and invitations |
 | Position | Many-to-many with EmployeeProfile |
-| EmployeeInvitation | Single-use manager-generated code linked to an employee profile |
+| EmployeeInvitation | Single-use manager-generated code linked to an employee profile and requested account role |
 | Schedule | One draft or published schedule per Sunday-starting week |
 | Shift | Assigned or open employee/position slot with local start/end times; Manager-position shifts must be assigned |
 | OperatingHours | Recurring opening and closing times for each weekday |
@@ -44,7 +52,7 @@ This structure separates transport, domain models, persistence, and reusable UI 
 | ShiftTradeRequest | Employee shift offer or swap accepted by a coworker and reviewed by a manager |
 | OpenShiftRequest | Employee request for a posted Concessions or Ushers shift, reviewed by a manager |
 
-Later scheduling entities include Schedule, Shift, AvailabilityRule, AvailabilityException, TimeOffRequest, ShiftTrade, Notification, and AuditLog.
+The current `Shift` model supports one assigned employee or an open slot. Notifications, audit events, shift templates, multi-employee shifts, staffing requirements, and actual-time records have not yet been implemented.
 
 ## Initial REST API
 
@@ -53,18 +61,19 @@ Later scheduling entities include Schedule, Shift, AvailabilityRule, Availabilit
 | POST | `/api/auth/login` | Authenticate an account and return a JWT |
 | POST | `/api/auth/register` | Register an employee through a valid invitation |
 | GET | `/api/auth/me` | Return the authenticated user's profile |
+| POST | `/api/auth/me/manager-profile` | Link an unlinked manager account to an active Manager employee profile |
 | POST | `/api/employees` | Manager creates an employee profile |
 | GET | `/api/employees` | Manager lists employee profiles |
 | GET | `/api/employees/{id}` | Authorized role retrieves an employee profile |
-| POST | `/api/employees/{id}/invitations` | Manager creates a single-use invitation |
+| POST | `/api/employees/{id}/invitations` | Manager creates a single-use employee or Manager invitation |
 | GET | `/api/schedules?week_start=YYYY-MM-DD` | Manager loads or creates a weekly draft |
 | GET | `/api/schedules/range?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` | Manager reads schedules for a month view |
 | POST/PUT/DELETE | `/api/schedules/{id}/shifts` | Manager adds, edits, or removes draft shifts |
 | POST | `/api/schedules/{id}/copy-next-week` | Manager copies a week's shifts into the next week only when that destination is empty |
 | POST | `/api/schedules/{id}/publish` | Manager publishes the weekly schedule |
 | POST | `/api/schedules/{id}/unpublish` | Manager returns a published week to draft |
-| GET/PUT | `/api/me/availability` | Employee reads or updates recurring availability |
-| GET | `/api/me/schedule?week_start=YYYY-MM-DD` | Employee sees published personal shifts and overlapping coworkers |
+| GET/PUT | `/api/me/availability` | Employee or linked manager reads or updates recurring availability |
+| GET | `/api/me/schedule?week_start=YYYY-MM-DD` | Employee or linked manager sees published personal shifts and overlapping coworkers |
 | GET | `/api/calendar?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` | Authenticated users see operating hours and named holidays |
 | GET/PUT | `/api/operating-hours` | Manager reads or updates recurring weekly hours |
 | GET/PUT | `/api/operating-hours/week?week_start=YYYY-MM-DD` | Manager reads or updates date-specific hours for a week |
@@ -73,7 +82,7 @@ Later scheduling entities include Schedule, Shift, AvailabilityRule, Availabilit
 | GET | `/api/me/open-shift-requests` | Employee sees the status of their open-shift requests |
 | POST | `/api/open-shifts/{id}/requests` | Employee requests an open shift |
 | GET/PATCH | `/api/open-shift-requests` and `/api/open-shift-requests/{id}` | Manager reviews open-shift requests |
-| GET/POST | `/api/me/shift-trades` | Employee views coworker offers and posts a shift offer or swap request |
+| GET/POST | `/api/me/shift-trades` | Employee or linked manager views coworker offers and posts a shift offer or swap request |
 | GET | `/api/me/shift-trades/available-shifts` | Employee lists future shifts eligible to offer or swap |
 | GET | `/api/me/shift-trades/{id}/swap-options` | Employee lists their compatible shifts for an offered swap |
 | PATCH | `/api/me/shift-trades/{id}/response` | Coworker accepts or declines a shift request |
@@ -84,12 +93,15 @@ Later scheduling entities include Schedule, Shift, AvailabilityRule, Availabilit
 
 ## Implementation roadmap
 
-1. Establish architecture, SQLAlchemy models, authentication, invitations, and employee management.
-2. Add weekly availability and manager-reviewed time-off workflows.
-3. Build weekly schedule drafts, shift assignment, overlap checks, publication, and employee schedule views.
-4. Add labor reporting and Excel/CSV import/export.
-5. Integrate notifications, audits, and production hardening.
+1. **Persistence and deployment:** PostgreSQL/Neon connections, Alembic, safe SQLite-to-PostgreSQL transfer, and separate Vercel frontend/API projects.
+2. **Security baseline:** production-safe manager bootstrap and password rotation, rate limiting, tighter session controls, and auditable manager actions.
+3. **Manager workflows:** profile/position editing, shift templates, multi-employee staffing, exports, and published-change handling.
+4. **Theater staffing:** editable coverage rules, peak/volume modeling, availability and time-off-aware warnings, overtime/day-off suggestions, break/overnight handling, and reviewable schedule generation.
+5. **Employee experience:** temporary availability, in-app schedule-change notifications, and complete employee account flows.
+6. **Labor management:** department/hour coverage, staffing targets, scheduled-hours and manager-only wage estimates, and Excel/printer reports. Actual time worked remains separate from scheduled time.
 
 ## Security boundaries
 
-Authorization is enforced only in FastAPI dependencies and route checks. The frontend hides controls, but every protected endpoint independently verifies the JWT role and resource ownership. Invitation codes are stored as hashes and expire after a configurable period. Passwords are hashed with Argon2. Sensitive information such as manager-entered pay rates and private time-off reasons is excluded from employee-facing responses. The employee gross-pay estimate uses a rate saved only in that browser and does not send it to the API.
+Authorization is enforced only in FastAPI dependencies and route checks. The frontend hides controls, but every protected endpoint independently verifies the JWT role and resource ownership. Manager invitations are created only for active Manager profiles, and registration rechecks that role before creating the linked manager account. Existing manager accounts can link once to an unclaimed active Manager profile; linked managers' employee-facing endpoints remain scoped to that profile. Invitation codes are stored as hashes and expire after a configurable period. Passwords are hashed with Argon2. Sensitive information such as manager-entered pay rates and private time-off reasons is excluded from employee-facing responses. The employee gross-pay estimate uses a rate saved only in that browser and does not send it to the API.
+
+Production settings now reject SQLite, weak/default JWT secrets, wildcard or non-HTTPS CORS origins, and demo seeding. The known demo manager is only created in development. Rate limiting, audit logs, and expanded session controls remain roadmap items and must be completed before describing the platform as fully production-ready.

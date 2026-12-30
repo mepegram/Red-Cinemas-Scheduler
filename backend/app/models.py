@@ -103,6 +103,11 @@ class EmployeeInvitation(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     code_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    role: Mapped[str] = mapped_column(
+        String(8),
+        default=UserRole.EMPLOYEE.value,
+        server_default=UserRole.EMPLOYEE.value,
+    )
     employee_profile_id: Mapped[int] = mapped_column(
         ForeignKey("employee_profiles.id", ondelete="CASCADE")
     )

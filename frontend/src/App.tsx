@@ -1,15 +1,29 @@
 import { FormEvent, useEffect, useState } from "react";
 import { apiRequest } from "./lib/api";
+import { displayPositionName } from "./lib/presentation";
 import {
   EmployeeScheduling,
   ManagerCalendarSettings,
+  ManagerOwnSchedule,
   ManagerOpenShiftRequests,
   ManagerScheduling,
   ManagerShiftTradeRequests,
   ManagerTimeOffRequests,
 } from "./Scheduling";
+import { WorkspaceSidebar } from "./WorkspaceSidebar";
 
 type Role = "MANAGER" | "EMPLOYEE";
+type ManagerSection = "schedule" | "my-shifts" | "employees" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays";
+
+const MANAGER_NAVIGATION = [
+  { value: "schedule", label: "Schedule" },
+  { value: "my-shifts", label: "My shifts" },
+  { value: "employees", label: "Employees" },
+  { value: "hours-holidays", label: "Hours & holidays" },
+  { value: "open-shifts", label: "Open shifts" },
+  { value: "shift-trades", label: "Shift trades" },
+  { value: "time-off", label: "Time off" },
+] as const;
 
 type Session = {
   access_token: string;
@@ -24,12 +38,13 @@ type Employee = {
   phone?: string | null;
   active: boolean;
   has_account?: boolean;
-  positions: Array<{ id: number; name: string }>;
+  positions: Position[];
 };
 
 type Position = {
   id: number;
   name: string;
+  active: boolean;
 };
 
 type User = {
@@ -55,7 +70,7 @@ function signOut() {
   window.location.reload();
 }
 
-function AuthPage({ onAuthenticated }: { onAuthenticated: (role: Role) => void }) {
+function AuthPage({ onAuthenticated }: { onAuthenticated: () => void }) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -79,7 +94,7 @@ function AuthPage({ onAuthenticated }: { onAuthenticated: (role: Role) => void }
         body: JSON.stringify(payload),
       });
       setSession(session);
-      onAuthenticated(session.role);
+      onAuthenticated();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Sign-in failed.");
     } finally {
@@ -91,11 +106,8 @@ function AuthPage({ onAuthenticated }: { onAuthenticated: (role: Role) => void }
     <main className="grid min-h-screen lg:grid-cols-[1fr_420px]">
       <section className="hidden bg-neutral-950 text-white lg:flex lg:flex-col lg:justify-between lg:p-12">
         <div className="flex items-center gap-3">
-          <span className="grid h-11 w-11 place-items-center rounded-full bg-redcinema-600 text-xl font-black">R</span>
-          <div>
-            <p className="font-bold tracking-wide">RED CINEMAS</p>
-            <p className="text-sm text-neutral-400">Workforce platform</p>
-          </div>
+          <img src="/red-cinemas-logo.png" alt="Red Cinemas" className="h-20 w-20 rounded-md object-contain" />
+          <p className="text-sm text-neutral-400">Workforce platform</p>
         </div>
         <div>
           <p className="mb-3 text-sm font-semibold uppercase tracking-[0.2em] text-redcinema-500">Scheduling, simplified</p>
@@ -105,8 +117,8 @@ function AuthPage({ onAuthenticated }: { onAuthenticated: (role: Role) => void }
       </section>
       <section className="flex items-center justify-center bg-white px-6 py-12">
         <div className="w-full max-w-sm">
-          <div className="mb-8 lg:hidden">
-            <p className="text-lg font-bold text-neutral-950">RED CINEMAS</p>
+          <div className="mb-8 flex items-center gap-3 lg:hidden">
+            <img src="/red-cinemas-logo.png" alt="Red Cinemas" className="h-16 w-16 rounded-md object-contain" />
             <p className="text-sm text-neutral-500">Workforce platform</p>
           </div>
           <h2 className="text-3xl font-bold text-neutral-950">
@@ -144,13 +156,13 @@ function AuthPage({ onAuthenticated }: { onAuthenticated: (role: Role) => void }
 }
 
 function ManagerDashboard({ user }: { user: User }) {
-  const [section, setSection] = useState<"schedule" | "employees" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays">("schedule");
+  const [section, setSection] = useState<ManagerSection>("schedule");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [filter, setFilter] = useState<"all" | "active" | "inactive">("all");
   const [search, setSearch] = useState("");
   const [showAddEmployee, setShowAddEmployee] = useState(false);
-  const [invitation, setInvitation] = useState<{ employeeName: string; code: string; expiresAt: string } | null>(null);
+  const [invitation, setInvitation] = useState<{ employeeName: string; role: Role; code: string; expiresAt: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -230,6 +242,8 @@ function ManagerDashboard({ user }: { user: User }) {
       setEmployees((current) => current.map((item) =>
         item.id === employee.id ? { ...item, active } : item,
       ));
+      if (!active && filter === "active") setFilter("inactive");
+      if (active && filter === "inactive") setFilter("active");
       setNotice(active
         ? `${employee.first_name} ${employee.last_name} was reactivated.`
         : `${employee.first_name} ${employee.last_name} was removed from active employees.`);
@@ -238,16 +252,17 @@ function ManagerDashboard({ user }: { user: User }) {
     }
   }
 
-  async function createInvitation(employee: Employee) {
+  async function createInvitation(employee: Employee, role: Role = "EMPLOYEE") {
     setError("");
     setNotice("");
     try {
       const result = await apiRequest<{ code: string; expires_at: string }>(
         `/api/employees/${employee.id}/invitations`,
-        { method: "POST" },
+        { method: "POST", body: JSON.stringify({ role }) },
       );
       setInvitation({
         employeeName: `${employee.first_name} ${employee.last_name}`,
+        role,
         code: result.code,
         expiresAt: result.expires_at,
       });
@@ -267,37 +282,25 @@ function ManagerDashboard({ user }: { user: User }) {
   }
 
   return (
-    <main className="min-h-screen bg-neutral-100">
-      <header className="border-b border-neutral-200 bg-white px-6 py-4">
-        <div className="mx-auto flex max-w-6xl items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="grid h-10 w-10 place-items-center rounded-xl bg-redcinema-600 font-black text-white">R</span>
-            <div><p className="font-black tracking-wide">RED CINEMAS</p><p className="text-xs text-neutral-500">Manager workspace</p></div>
-          </div>
-          <div className="flex items-center gap-4">
-            <span className="hidden text-sm text-neutral-500 sm:inline">Hi, {user.username}</span>
-            <button onClick={signOut} className="rounded-lg border border-neutral-200 px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Sign out</button>
-          </div>
-        </div>
-      </header>
-      <div className="border-b border-neutral-200 bg-white">
-        <nav className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-4 sm:px-6" aria-label="Manager workspace sections">
-          {([
-            ["schedule", "Schedule"],
-            ["employees", "Employees"],
-            ["hours-holidays", "Hours & holidays"],
-            ["open-shifts", "Open shifts"],
-            ["shift-trades", "Shift trades"],
-            ["time-off", "Time off"],
-          ] as const).map(([value, label]) => (
-            <button key={value} onClick={() => setSection(value)} aria-pressed={section === value} className={`border-b-2 px-4 py-3 text-sm font-semibold ${section === value ? "border-redcinema-600 text-redcinema-700" : "border-transparent text-neutral-500 hover:text-neutral-800"}`}>
-              {label}
-            </button>
-          ))}
-        </nav>
-      </div>
-      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+    <>
+      <WorkspaceSidebar
+        workspaceLabel="Manager workspace"
+        username={user.username}
+        items={MANAGER_NAVIGATION}
+        activeSection={section}
+        onSelect={setSection}
+        onSignOut={signOut}
+      />
+      <main className="min-h-screen bg-neutral-100 lg:ml-64">
+        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         {section === "schedule" ? <ManagerScheduling />
+          : section === "my-shifts" ? (
+            <ManagerOwnSchedule
+              username={user.username}
+              managerProfile={user.employee_profile}
+              employees={employees}
+            />
+          )
           : section === "time-off" ? <ManagerTimeOffRequests />
             : section === "hours-holidays" ? <ManagerCalendarSettings />
             : section === "open-shifts" ? <ManagerOpenShiftRequests />
@@ -309,7 +312,7 @@ function ManagerDashboard({ user }: { user: User }) {
             <div>
               <h1 className="text-3xl font-bold text-neutral-950">Employees</h1>
               <p className="mt-1 text-neutral-500">Manage your cinema team and employee access.</p>
-            </div>
+              </div>
             <button onClick={() => { setError(""); setShowAddEmployee(true); }} className="rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-redcinema-700">
               + Add employee
             </button>
@@ -381,7 +384,7 @@ function ManagerDashboard({ user }: { user: User }) {
                           <div><p className="font-semibold text-neutral-900">{employee.first_name} {employee.last_name}</p><p className="text-xs text-neutral-500">{employee.phone || "No phone number"}</p></div>
                         </div>
                       </td>
-                      <td className="px-5 py-4 text-neutral-600">{employee.positions.map((position) => position.name).join(", ") || "No position"}</td>
+                      <td className="px-5 py-4 text-neutral-600">{employee.positions.map((position) => displayPositionName(position.name)).join(", ") || "No position"}</td>
                       <td className="px-5 py-4">
                         <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${employee.active ? "bg-green-50 text-green-700" : "bg-neutral-100 text-neutral-600"}`}>
                           {employee.active ? "Active" : "Inactive"}
@@ -390,7 +393,14 @@ function ManagerDashboard({ user }: { user: User }) {
                       <td className="whitespace-nowrap px-5 py-4 text-right">
                         <div className="flex items-center justify-end gap-2">
                           {employee.active && !employee.has_account && (
-                            <button onClick={() => void createInvitation(employee)} className="rounded-md px-2 py-1 font-semibold text-redcinema-700 hover:bg-red-50">Invite</button>
+                            <>
+                              <button onClick={() => void createInvitation(employee)} className="rounded-md px-2 py-1 font-semibold text-redcinema-700 hover:bg-red-50">
+                                {employee.positions.some((position) => position.name.toLowerCase() === "manager") ? "Invite employee" : "Invite"}
+                              </button>
+                              {employee.positions.some((position) => position.name.toLowerCase() === "manager") && (
+                                <button onClick={() => void createInvitation(employee, "MANAGER")} className="rounded-md px-2 py-1 font-semibold text-neutral-700 hover:bg-neutral-100">Invite manager</button>
+                              )}
+                            </>
                           )}
                           {employee.active && employee.has_account && <span className="text-xs text-neutral-400">Account ready</span>}
                           {employee.active ? (
@@ -408,7 +418,8 @@ function ManagerDashboard({ user }: { user: User }) {
           )}
         </section>
             </>}
-      </div>
+        </div>
+      </main>
       {section === "employees" && showAddEmployee && (
         <div className="fixed inset-0 z-10 flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setShowAddEmployee(false);
@@ -430,7 +441,7 @@ function ManagerDashboard({ user }: { user: User }) {
                   {positions.map((position) => (
                     <label key={position.id} className="flex cursor-pointer items-center gap-2 rounded-lg border border-neutral-200 px-3 py-2 text-sm hover:bg-neutral-50">
                       <input type="checkbox" name="position_ids" value={position.id} className="accent-red-600" />
-                      {position.name}
+                      {displayPositionName(position.name)}
                     </label>
                   ))}
                   {positions.length === 0 && <p className="text-sm text-neutral-500">No positions available.</p>}
@@ -449,7 +460,10 @@ function ManagerDashboard({ user }: { user: User }) {
         <div className="fixed inset-0 z-20 flex items-center justify-center bg-neutral-950/50 p-4">
           <section role="dialog" aria-modal="true" aria-labelledby="invitation-heading" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
             <h2 id="invitation-heading" className="text-xl font-bold">Invite {invitation.employeeName}</h2>
-            <p className="mt-2 text-sm text-neutral-600">Share this single-use code with them. They can choose <strong>Have an invitation? Create an account</strong> on the sign-in screen to register.</p>
+            <p className="mt-2 text-sm text-neutral-600">
+              Share this single-use code with them. They can choose <strong>Have an invitation? Create an account</strong> on the sign-in screen to register.
+              {invitation.role === "MANAGER" && " Their manager access will be connected to this profile."}
+            </p>
             <label className="mt-5 block text-sm font-semibold">Invitation code
               <input readOnly value={invitation.code} onFocus={(event) => event.currentTarget.select()} className="mt-1.5 w-full rounded-lg border border-neutral-300 bg-neutral-50 px-3 py-3 font-mono text-sm" />
             </label>
@@ -461,7 +475,7 @@ function ManagerDashboard({ user }: { user: User }) {
           </section>
         </div>
       )}
-    </main>
+    </>
   );
 }
 
@@ -475,8 +489,17 @@ export default function App() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    function reloadAfterSessionChange(event: StorageEvent) {
+      if (event.key === "red_cinemas_token" || event.key === null) {
+        window.location.reload();
+      }
+    }
+    window.addEventListener("storage", reloadAfterSessionChange);
+    return () => window.removeEventListener("storage", reloadAfterSessionChange);
+  }, []);
+
+  useEffect(() => {
     const token = localStorage.getItem("red_cinemas_token");
-    const storedRole = localStorage.getItem("red_cinemas_role") as Role | null;
     if (!token) {
       setLoading(false);
       return;
@@ -493,9 +516,17 @@ export default function App() {
       .finally(() => setLoading(false));
   }, []);
 
-  function authenticated(nextRole: Role) {
-    setRole(nextRole);
-    apiRequest<User>("/api/auth/me").then(setUser).catch(() => clearSession());
+  function authenticated() {
+    apiRequest<User>("/api/auth/me")
+      .then((nextUser) => {
+        setUser(nextUser);
+        setRole(nextUser.role);
+      })
+      .catch(() => {
+        clearSession();
+        setUser(null);
+        setRole(null);
+      });
   }
 
   if (loading) return <main className="grid min-h-screen place-items-center text-neutral-500">Loading...</main>;

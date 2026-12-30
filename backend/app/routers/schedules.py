@@ -59,9 +59,17 @@ router = APIRouter(prefix="/api", tags=["scheduling"])
 
 
 def _employee_profile(user: User) -> EmployeeProfile:
-    if user.role != UserRole.EMPLOYEE or user.employee_profile is None:
+    if user.employee_profile is None:
         raise HTTPException(status_code=403, detail="Employee profile required")
-    return user.employee_profile
+    profile = user.employee_profile
+    if user.role == UserRole.EMPLOYEE:
+        return profile
+    if user.role == UserRole.MANAGER and profile.active and any(
+        position.active and position.name.casefold() == "manager"
+        for position in profile.positions
+    ):
+        return profile
+    raise HTTPException(status_code=403, detail="Employee profile required")
 
 
 def _validate_week_start(week_start: date) -> None:
@@ -224,7 +232,7 @@ def _validate_shift(
 
     approved_time_off = db.query(TimeOffRequest).filter(
         TimeOffRequest.employee_profile_id == employee.id,
-        TimeOffRequest.status == "approved",
+        TimeOffRequest.status == "Approved",
     ).all()
     if any(
         starts_at < datetime.combine(request.end_date + timedelta(days=1), time.min)
@@ -326,7 +334,7 @@ def _shift_trade_assignment_issue(
         return "This change would create an overlapping shift"
     approved_time_off = db.query(TimeOffRequest).filter(
         TimeOffRequest.employee_profile_id == employee.id,
-        TimeOffRequest.status == "approved",
+        TimeOffRequest.status == "Approved",
     ).all()
     if any(
         shift.starts_at < datetime.combine(request.end_date + timedelta(days=1), time.min)
@@ -910,7 +918,7 @@ def review_open_shift_request(
         raise HTTPException(status_code=404, detail="Open-shift request not found")
     if request.status != "pending":
         raise HTTPException(status_code=409, detail="Only pending requests can be reviewed")
-    if payload.status == "approved":
+    if payload.status == "Approved":
         shift = db.get(Shift, request.shift_id)
         if shift.employee_profile_id is not None:
             raise HTTPException(status_code=409, detail="This open shift has already been assigned")
@@ -1333,7 +1341,7 @@ def review_shift_trade(
         raise HTTPException(status_code=404, detail="Shift-trade request not found")
     if request.status != "pending_manager":
         raise HTTPException(status_code=409, detail="Only accepted requests can be reviewed")
-    if payload.status == "approved":
+    if payload.status == "Approved":
         shift = db.get(Shift, request.shift_id)
         _ensure_published_future_shift(shift, db)
         requester = db.get(EmployeeProfile, request.requester_employee_profile_id)
@@ -1377,9 +1385,9 @@ def review_shift_trade(
                 raise HTTPException(status_code=409, detail=issue)
             shift.employee = accepted_by
             trade_shift.employee = requester
-        request.status = "approved"
+        request.status = "Approved"
     else:
-        request.status = "denied"
+        request.status = "Denied"
     request.reviewed_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(request)
@@ -1412,7 +1420,7 @@ def create_time_off(
         raise HTTPException(status_code=400, detail="End date must be on or after start date")
     existing = db.query(TimeOffRequest).filter(
         TimeOffRequest.employee_profile_id == employee.id,
-        TimeOffRequest.status.in_(["pending", "approved"]),
+        TimeOffRequest.status.in_(["pending", "Approved"]),
         TimeOffRequest.start_date <= payload.end_date,
         TimeOffRequest.end_date >= payload.start_date,
     ).first()
@@ -1442,7 +1450,7 @@ def review_time_off(
         raise HTTPException(status_code=404, detail="Time-off request not found")
     if request.status != "pending":
         raise HTTPException(status_code=409, detail="Only pending requests can be reviewed")
-    if payload.status == "approved":
+    if payload.status == "Approved":
         range_start = datetime.combine(request.start_date, time.min)
         range_end = datetime.combine(request.end_date + timedelta(days=1), time.min)
         scheduled_shift = db.query(Shift).filter(

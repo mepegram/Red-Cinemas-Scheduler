@@ -7,7 +7,13 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.calendar_utils import ensure_general_holidays
-from app.db import Base, SessionLocal, engine, migrate_nullable_fields
+from app.db import (
+    Base,
+    SessionLocal,
+    engine,
+    migrate_employee_invitation_roles,
+    migrate_nullable_fields,
+)
 from app.models import (
     OperatingHours,
     OperatingHoursOverride,
@@ -40,7 +46,7 @@ INITIAL_WEEK_HOURS = [
 ]
 
 
-def seed_database(db: Session) -> None:
+def seed_reference_data(db: Session, *, include_sample_week: bool = False) -> None:
     configured_weekdays = {
         weekday for (weekday,) in db.query(OperatingHours.weekday).all()
     }
@@ -65,10 +71,22 @@ def seed_database(db: Session) -> None:
             closes_at=closes_at,
             is_closed=False,
         )
-        for service_date, opens_at, closes_at in INITIAL_WEEK_HOURS
+        for service_date, opens_at, closes_at in (
+            INITIAL_WEEK_HOURS if include_sample_week else ()
+        )
         if service_date not in configured_dates
     )
     ensure_general_holidays(db, date.today().year - 1, date.today().year + 2)
+
+    positions = {position.name: position for position in db.query(Position).all()}
+    for name in INITIAL_POSITIONS:
+        if name not in positions:
+            db.add(Position(name=name, active=True))
+    db.flush()
+
+
+def seed_database(db: Session) -> None:
+    seed_reference_data(db, include_sample_week=True)
 
     positions = {position.name: position for position in db.query(Position).all()}
     singular_usher = positions.get("Usher")
@@ -86,12 +104,6 @@ def seed_database(db: Session) -> None:
     for position in db.query(Position).all():
         position.active = position.name in INITIAL_POSITIONS
 
-    for name in INITIAL_POSITIONS:
-        if name not in positions or (
-            name == "Ushers" and positions[name] is singular_usher and plural_usher is not None
-        ):
-            db.add(Position(name=name, active=True))
-
     manager = db.query(User).filter(User.username == "manager").first()
     if manager is None:
         db.add(User(
@@ -107,13 +119,16 @@ def seed_database(db: Session) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     del _app
-    Base.metadata.create_all(bind=engine)
-    migrate_nullable_fields(engine)
-    db = SessionLocal()
-    try:
-        seed_database(db)
-    finally:
-        db.close()
+    if settings.app_env == "development":
+        Base.metadata.create_all(bind=engine)
+        migrate_nullable_fields(engine)
+        migrate_employee_invitation_roles(engine)
+        if settings.enable_demo_seed:
+            db = SessionLocal()
+            try:
+                seed_database(db)
+            finally:
+                db.close()
     yield
 
 
@@ -126,8 +141,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(auth.router)

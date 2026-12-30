@@ -1,12 +1,36 @@
+import os
+
 from sqlalchemy import create_engine, inspect
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, URL, make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(settings.database_url, connect_args=connect_args)
+def normalize_database_url(database_url: str) -> URL:
+    url = make_url(database_url)
+    if url.drivername in {"postgres", "postgresql"}:
+        return url.set(drivername="postgresql+psycopg")
+    return url
+
+
+database_url = normalize_database_url(settings.database_url)
+connect_args = {"check_same_thread": False} if database_url.get_backend_name() == "sqlite" else {}
+if os.getenv("VERCEL", "").lower() in {"1", "true"}:
+    engine = create_engine(
+        database_url,
+        connect_args=connect_args,
+        poolclass=NullPool,
+        pool_pre_ping=True,
+    )
+else:
+    engine = create_engine(
+        database_url,
+        connect_args=connect_args,
+        pool_pre_ping=True,
+        pool_recycle=300,
+    )
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 
@@ -171,6 +195,28 @@ def migrate_nullable_fields(database_engine: Engine = engine) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
         connection.close()
+
+
+def migrate_employee_invitation_roles(database_engine: Engine = engine) -> None:
+    inspector = inspect(database_engine)
+    if not inspector.has_table("employee_invitations"):
+        return
+    columns = {
+        column["name"]
+        for column in inspector.get_columns("employee_invitations")
+    }
+    if "role" in columns:
+        return
+    if database_engine.dialect.name not in {"postgresql", "sqlite"}:
+        raise RuntimeError(
+            "Manager invitation role migration is unsupported for "
+            f"{database_engine.dialect.name}"
+        )
+    with database_engine.begin() as connection:
+        connection.exec_driver_sql(
+            "ALTER TABLE employee_invitations "
+            "ADD COLUMN role VARCHAR(8) NOT NULL DEFAULT 'EMPLOYEE'"
+        )
 
 
 class Base(DeclarativeBase):

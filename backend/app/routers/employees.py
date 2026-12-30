@@ -7,12 +7,13 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import settings
 from app.db import get_db
 from app.dependencies import require_manager
-from app.models import EmployeeInvitation, EmployeeProfile, Position
+from app.models import EmployeeInvitation, EmployeeProfile, Position, UserRole
 from app.schemas import (
     EmployeeCreate,
     EmployeeOut,
     EmployeeStatusUpdate,
     EmployeeSummaryOut,
+    InvitationCreate,
     InvitationOut,
     PositionOut,
 )
@@ -132,6 +133,7 @@ def get_employee(
 @router.post("/{employee_id}/invitations", response_model=InvitationOut)
 def create_invitation(
     employee_id: int,
+    payload: InvitationCreate = InvitationCreate(),
     db: Session = Depends(get_db),
     _: object = Depends(require_manager),
 ):
@@ -142,6 +144,14 @@ def create_invitation(
         raise HTTPException(status_code=409, detail="Cannot invite an inactive employee")
     if employee.user is not None:
         raise HTTPException(status_code=409, detail="Employee is already registered")
+    if payload.role == UserRole.MANAGER and not any(
+        position.active and position.name.casefold() == "manager"
+        for position in employee.positions
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Manager access can only be invited for an employee with an active Manager position",
+        )
 
     now = datetime.now(timezone.utc)
     for previous in employee.invitations:
@@ -150,6 +160,7 @@ def create_invitation(
     code = EmployeeInvitation.generate_code()
     invitation = EmployeeInvitation(
         code_hash=hash_invitation_code(code),
+        role=payload.role.value,
         employee_profile_id=employee.id,
         expires_at=now + timedelta(hours=settings.invitation_expire_hours),
     )
