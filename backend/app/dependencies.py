@@ -11,6 +11,20 @@ from app.security import decode_access_token
 bearer_scheme = HTTPBearer()
 
 
+def has_manager_access(user: User) -> bool:
+    if user.role == UserRole.MANAGER:
+        return True
+    profile = user.employee_profile
+    return profile is not None and profile.active and any(
+        position.active and position.name.casefold() == "manager"
+        for position in profile.positions
+    )
+
+
+def effective_user_role(user: User) -> UserRole:
+    return UserRole.MANAGER if has_manager_access(user) else user.role
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
     db: Session = Depends(get_db),
@@ -28,6 +42,6 @@ def get_current_user(
 
 
 def require_manager(user: User = Depends(get_current_user)) -> User:
-    if user.role != UserRole.MANAGER:
+    if not has_manager_access(user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Manager access required")
     return user

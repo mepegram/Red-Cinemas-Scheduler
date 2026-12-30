@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.dependencies import get_current_user
+from app.dependencies import effective_user_role, get_current_user, has_manager_access
 from app.models import EmployeeInvitation, EmployeeProfile, User
 from app.models import UserRole
 from app.schemas import (
@@ -37,9 +37,10 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
         )
+    role = effective_user_role(user)
     return TokenOut(
-        access_token=create_access_token(str(user.id), user.role.value),
-        role=user.role,
+        access_token=create_access_token(str(user.id), role.value),
+        role=role,
     )
 
 
@@ -110,15 +111,16 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
         )
     db.refresh(user)
 
+    role = effective_user_role(user)
     return TokenOut(
-        access_token=create_access_token(str(user.id), user.role.value),
-        role=user.role,
+        access_token=create_access_token(str(user.id), role.value),
+        role=role,
     )
 
 
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
-    return user
+    return UserOut.model_validate(user).model_copy(update={"role": effective_user_role(user)})
 
 
 @router.post("/me/manager-profile", response_model=UserOut)
@@ -127,7 +129,7 @@ def link_manager_profile(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    if user.role != UserRole.MANAGER:
+    if not has_manager_access(user):
         raise HTTPException(status_code=403, detail="Manager access required")
     if user.employee_profile is not None:
         raise HTTPException(status_code=409, detail="A profile is already linked to this manager account")

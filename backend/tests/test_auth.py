@@ -147,6 +147,103 @@ def test_manager_invitation_registers_account_linked_to_manager_profile(client, 
     assert manager_account.json()["employee_profile"]["id"] == profile.id
 
 
+def test_employee_role_on_manager_position_gets_manager_access_and_can_edit_schedule(client, db):
+    seed_database(db)
+    manager_token = login(client).json()["access_token"]
+    manager_headers = {"Authorization": f"Bearer {manager_token}"}
+    manager_position = db.query(Position).filter(Position.name == "Manager").one()
+    manager_profile = EmployeeProfile(
+        first_name="Taylor",
+        last_name="Manager",
+        active=True,
+        employment_status="active",
+        positions=[manager_position],
+    )
+    employee_position = db.query(Position).filter(Position.name == "Ushers").one()
+    employee_profile = EmployeeProfile(
+        first_name="Jordan",
+        last_name="Usher",
+        active=True,
+        employment_status="active",
+        positions=[employee_position],
+    )
+    db.add_all([manager_profile, employee_profile])
+    db.commit()
+
+    manager_invitation = client.post(
+        f"/api/employees/{manager_profile.id}/invitations",
+        headers=manager_headers,
+    )
+    manager_registration = client.post(
+        "/api/auth/register",
+        json={
+            "invitation_code": manager_invitation.json()["code"],
+            "username": "position-manager",
+            "password": "ManagerAccount123!",
+        },
+    )
+    assert manager_registration.status_code == 201
+    assert manager_registration.json()["role"] == "MANAGER"
+    assert (
+        db.query(User).filter(User.username == "position-manager").one().role
+        == UserRole.EMPLOYEE
+    )
+    manager_login = login(client, "position-manager", "ManagerAccount123!")
+    assert manager_login.status_code == 200
+    assert manager_login.json()["role"] == "MANAGER"
+    position_manager_headers = {
+        "Authorization": f"Bearer {manager_login.json()['access_token']}"
+    }
+    manager_me = client.get("/api/auth/me", headers=position_manager_headers)
+    assert manager_me.status_code == 200
+    assert manager_me.json()["role"] == "MANAGER"
+
+    schedule = client.get(
+        "/api/schedules?week_start=2026-12-27",
+        headers=position_manager_headers,
+    )
+    assert schedule.status_code == 200
+    own_schedule = client.get(
+        "/api/me/schedule?week_start=2026-12-27",
+        headers=position_manager_headers,
+    )
+    assert own_schedule.status_code == 200
+    created_shift = client.post(
+        f"/api/schedules/{schedule.json()['id']}/shifts",
+        headers=position_manager_headers,
+        json={
+            "employee_profile_id": manager_profile.id,
+            "position_id": manager_position.id,
+            "starts_at": "2026-12-27T11:00",
+            "ends_at": "2026-12-27T15:00",
+            "override_availability": True,
+        },
+    )
+    assert created_shift.status_code == 201
+
+    employee_invitation = client.post(
+        f"/api/employees/{employee_profile.id}/invitations",
+        headers=manager_headers,
+    )
+    employee_registration = client.post(
+        "/api/auth/register",
+        json={
+            "invitation_code": employee_invitation.json()["code"],
+            "username": "position-employee",
+            "password": "Employee123!",
+        },
+    )
+    assert employee_registration.status_code == 201
+    assert employee_registration.json()["role"] == "EMPLOYEE"
+    employee_headers = {
+        "Authorization": f"Bearer {employee_registration.json()['access_token']}"
+    }
+    assert client.get(
+        "/api/schedules?week_start=2026-12-27",
+        headers=employee_headers,
+    ).status_code == 403
+
+
 def test_manager_link_is_one_time_and_enables_only_own_employee_schedule(client, db):
     seed_database(db)
     manager_token = login(client).json()["access_token"]

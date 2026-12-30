@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.dependencies import get_current_user, require_manager
+from app.dependencies import effective_user_role, get_current_user, has_manager_access, require_manager
 from app.calendar_utils import ensure_general_holidays
 from app.models import (
     AvailabilityRule,
@@ -65,7 +65,7 @@ def _employee_profile(user: User) -> EmployeeProfile:
     profile = user.employee_profile
     if user.role == UserRole.EMPLOYEE:
         return profile
-    if user.role == UserRole.MANAGER and profile.active and any(
+    if has_manager_access(user) and profile.active and any(
         position.active and position.name.casefold() == "manager"
         for position in profile.positions
     ):
@@ -1401,7 +1401,7 @@ def list_time_off(
     user: User = Depends(get_current_user),
 ):
     query = db.query(TimeOffRequest)
-    if user.role != UserRole.MANAGER:
+    if not has_manager_access(user):
         employee = _employee_profile(user)
         query = query.filter(TimeOffRequest.employee_profile_id == employee.id)
     requests = query.order_by(TimeOffRequest.created_at.desc()).all()
@@ -1414,7 +1414,7 @@ def create_time_off(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    if user.role != UserRole.EMPLOYEE:
+    if effective_user_role(user) != UserRole.EMPLOYEE:
         raise HTTPException(status_code=403, detail="Employee access required")
     employee = _employee_profile(user)
     if payload.end_date < payload.start_date:
