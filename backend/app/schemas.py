@@ -51,6 +51,16 @@ class EmployeeChecklistsOut(BaseModel):
     checklists: list[EmployeeChecklistOut]
 
 
+class TeamEmployeeChecklistOut(EmployeeChecklistOut):
+    employee_profile_id: int
+    employee_name: str
+
+
+class TeamChecklistsOut(BaseModel):
+    service_date: date
+    checklists: list[TeamEmployeeChecklistOut]
+
+
 class ChecklistTaskUpdate(BaseModel):
     service_date: date
     completed: bool

@@ -67,6 +67,29 @@ def test_employee_can_load_and_update_only_assigned_checklist(client, db):
     assert complete_response.status_code == 200
     assert complete_response.json()["completed_at"] is not None
 
+    team_response = client.get(
+        "/api/checklists/team?service_date=2026-12-30",
+        headers=manager_headers,
+    )
+    assert team_response.status_code == 200
+    team_checklist = next(
+        item
+        for item in team_response.json()["checklists"]
+        if item["employee_profile_id"] == employee_id
+        and item["position_key"] == "ushers"
+        and item["checklist_type"] == "opening"
+    )
+    team_task = next(
+        task for task in team_checklist["tasks"] if task["key"] == "lobby-rounds"
+    )
+    assert team_checklist["employee_name"] == "Taylor Morgan"
+    assert team_task["completed"] is True
+    assert team_task["completed_at"] == complete_response.json()["completed_at"]
+    assert client.get(
+        "/api/checklists/team?service_date=2026-12-30",
+        headers=employee_headers,
+    ).status_code == 403
+
     updated = client.get(
         "/api/checklists?service_date=2026-12-30",
         headers=employee_headers,

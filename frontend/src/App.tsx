@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { apiRequest } from "./lib/api";
 import { displayPositionName } from "./lib/presentation";
+import { ManagerChecklists } from "./ManagerChecklists";
 import {
   EmployeeScheduling,
   ManagerCalendarSettings,
@@ -13,12 +14,13 @@ import {
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 
 type Role = "MANAGER" | "EMPLOYEE";
-type ManagerSection = "schedule" | "my-shifts" | "employees" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays";
+type ManagerSection = "schedule" | "my-shifts" | "employees" | "checklists" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays";
 
 const MANAGER_NAVIGATION = [
   { value: "schedule", label: "Schedule" },
   { value: "my-shifts", label: "My shifts" },
   { value: "employees", label: "Employees" },
+  { value: "checklists", label: "Checklists" },
   { value: "hours-holidays", label: "Hours & holidays" },
   { value: "open-shifts", label: "Open shifts" },
   { value: "shift-trades", label: "Shift trades" },
@@ -362,6 +364,7 @@ function ManagerDashboard({ user }: { user: User }) {
               employees={employees}
             />
           )
+          : section === "checklists" ? <ManagerChecklists />
           : section === "time-off" ? <ManagerTimeOffRequests />
             : section === "hours-holidays" ? <ManagerCalendarSettings />
             : section === "open-shifts" ? <ManagerOpenShiftRequests />

@@ -113,7 +113,7 @@ For a new manager, create their employee profile with the **Manager** position, 
 
 Managers can use **Edit name** on an employee card to correct a first or last name. The correction updates the employee profile, so schedules display the corrected name without changing the employee's account or shifts.
 
-Employees with an assigned **Concessions** or **Ushers** position can open **Shift checklist**, choose their role and opening/closing shift, and mark tasks as they go. Progress is saved per employee and date. The source tasks are maintained in `backend/app/checklists.py`; repeat-round items become due again after their displayed interval.
+Employees with an assigned **Concessions** or **Ushers** position can open **Shift checklist**, choose their role and opening/closing shift, and mark tasks as they go. Progress is saved per employee and date. Managers can open **Checklists**, filter by date, position, and shift, and see each employee’s progress and latest completion timestamp. The source tasks are maintained in `backend/app/checklists.py`; repeat-round items become due again after their displayed interval.
 
 Managers can add or remove **time-off blackout dates** under **Hours & holidays**. Employees can see upcoming dates there and cannot submit a time-off request whose date range includes one. Adding a blackout does not change requests that were already submitted.
 
