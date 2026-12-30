@@ -3,7 +3,7 @@ from datetime import date, datetime
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -226,6 +226,63 @@ def test_sqlite_copy_refuses_to_overwrite_nonempty_target():
         copy_data(source, target)
 
     assert target_session.query(Position).count() == 1
+    target_session.close()
+    source.dispose()
+    target.dispose()
+
+
+def test_sqlite_copy_replaces_target_rows():
+    source = _memory_sqlite_engine()
+    target = _memory_sqlite_engine()
+    Base.metadata.create_all(source)
+    Base.metadata.create_all(target)
+    source_session = sessionmaker(bind=source)()
+    target_session = sessionmaker(bind=target)()
+    source_session.add(Position(name="Imported", active=True))
+    target_session.add(Position(name="Bootstrap", active=True))
+    source_session.commit()
+    target_session.commit()
+
+    counts = copy_data(source, target, replace_target=True)
+
+    assert counts["positions"] == 1
+    assert [position.name for position in target_session.query(Position).all()] == [
+        "Imported"
+    ]
+    assert source_session.query(Position).one().name == "Imported"
+    source_session.close()
+    target_session.close()
+    source.dispose()
+    target.dispose()
+
+
+def test_sqlite_copy_rolls_back_replacement_when_copy_fails():
+    source = _memory_sqlite_engine()
+    target = _memory_sqlite_engine()
+    Base.metadata.create_all(source)
+    Base.metadata.create_all(target)
+    source_session = sessionmaker(bind=source)()
+    target_session = sessionmaker(bind=target)()
+    source_session.add(Position(name="Imported", active=True))
+    target_session.add(Position(name="Bootstrap", active=True))
+    source_session.commit()
+    target_session.commit()
+
+    def fail_position_insert(connection, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("INSERT INTO POSITIONS"):
+            raise RuntimeError("simulated copy failure")
+
+    event.listen(target, "before_cursor_execute", fail_position_insert)
+    try:
+        with pytest.raises(RuntimeError, match="simulated copy failure"):
+            copy_data(source, target, replace_target=True)
+    finally:
+        event.remove(target, "before_cursor_execute", fail_position_insert)
+
+    assert [position.name for position in target_session.query(Position).all()] == [
+        "Bootstrap"
+    ]
+    source_session.close()
     target_session.close()
     source.dispose()
     target.dispose()

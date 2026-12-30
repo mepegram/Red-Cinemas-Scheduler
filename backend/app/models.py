@@ -193,6 +193,30 @@ class Shift(Base):
     position: Mapped[Position] = relationship()
 
 
+class ChecklistCompletion(Base):
+    __tablename__ = "checklist_completions"
+    __table_args__ = (
+        UniqueConstraint(
+            "employee_profile_id",
+            "service_date",
+            "checklist_type",
+            "position_key",
+            "task_key",
+            name="uq_checklist_completion_employee_day_task",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    employee_profile_id: Mapped[int] = mapped_column(
+        ForeignKey("employee_profiles.id", ondelete="CASCADE")
+    )
+    service_date: Mapped[date] = mapped_column(Date)
+    checklist_type: Mapped[str] = mapped_column(String(16))
+    position_key: Mapped[str] = mapped_column(String(20))
+    task_key: Mapped[str] = mapped_column(String(60))
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ShiftTradeRequest(Base):
     __tablename__ = "shift_trade_requests"
 

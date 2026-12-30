@@ -86,14 +86,27 @@ def update_employee_status(
     if employee is None:
         raise HTTPException(status_code=404, detail="Employee not found")
 
-    employee.active = payload.active
-    employee.employment_status = "active" if payload.active else "inactive"
-    if employee.user is not None:
-        employee.user.active = payload.active
-    if not payload.active:
-        for invitation in employee.invitations:
-            if invitation.used_at is None and invitation.revoked_at is None:
-                invitation.revoked_at = datetime.now(timezone.utc)
+    if payload.active is None and payload.first_name is None and payload.last_name is None:
+        raise HTTPException(status_code=400, detail="Provide a name or active status to update")
+
+    if payload.first_name is not None:
+        employee.first_name = payload.first_name.strip()
+    if payload.last_name is not None:
+        employee.last_name = payload.last_name.strip()
+    if payload.first_name is not None and not employee.first_name:
+        raise HTTPException(status_code=422, detail="First name cannot be blank")
+    if payload.last_name is not None and not employee.last_name:
+        raise HTTPException(status_code=422, detail="Last name cannot be blank")
+
+    if payload.active is not None:
+        employee.active = payload.active
+        employee.employment_status = "active" if payload.active else "inactive"
+        if employee.user is not None:
+            employee.user.active = payload.active
+        if not payload.active:
+            for invitation in employee.invitations:
+                if invitation.used_at is None and invitation.revoked_at is None:
+                    invitation.revoked_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(employee)
     return employee

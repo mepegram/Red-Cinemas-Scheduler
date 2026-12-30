@@ -118,6 +118,39 @@ def test_seed_migrates_legacy_positions_without_losing_employee_assignments(db):
     assert db.query(Position).filter(Position.name == "Box Office").one().active is False
 
 
+def test_manager_can_correct_employee_name_without_disabling_account(client, db):
+    seed_database(db)
+    manager_login = client.post(
+        "/api/auth/login",
+        json={"username": "manager", "password": "Manager123!"},
+    )
+    manager_headers = {
+        "Authorization": f"Bearer {manager_login.json()['access_token']}"
+    }
+    usher = db.query(Position).filter(Position.name == "Ushers").one()
+    create_response = client.post(
+        "/api/employees",
+        headers=manager_headers,
+        json={
+            "first_name": "Tayler",
+            "last_name": "Morgan",
+            "position_ids": [usher.id],
+        },
+    )
+    employee_id = create_response.json()["id"]
+
+    update_response = client.patch(
+        f"/api/employees/{employee_id}",
+        headers=manager_headers,
+        json={"first_name": "Taylor", "last_name": "Morgan"},
+    )
+
+    assert update_response.status_code == 200
+    assert update_response.json()["first_name"] == "Taylor"
+    assert update_response.json()["last_name"] == "Morgan"
+    assert update_response.json()["active"] is True
+
+
 def test_sqlite_nullable_field_migration_preserves_existing_data_and_references():
     from sqlalchemy import create_engine, inspect
     from sqlalchemy.pool import StaticPool

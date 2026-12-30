@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     )
     database_url: str = "sqlite:///./red_cinemas.db"
     database_url_unpooled: str | None = None
+    sqlite_source_url: str = "sqlite:///./red_cinemas.db"
     jwt_secret: str = "development-only-secret-change-me"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60

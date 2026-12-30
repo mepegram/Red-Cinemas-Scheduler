@@ -26,7 +26,38 @@ class EmployeeCreate(BaseModel):
 
 
 class EmployeeStatusUpdate(BaseModel):
-    active: bool
+    active: Optional[bool] = None
+    first_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    last_name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+
+
+class ChecklistTaskOut(BaseModel):
+    key: str
+    text: str
+    repeat_minutes: Optional[int] = None
+    completed: bool
+    completed_at: Optional[datetime] = None
+
+
+class EmployeeChecklistOut(BaseModel):
+    position_key: Literal["concessions", "ushers"]
+    position_name: str
+    checklist_type: Literal["opening", "closing"]
+    tasks: list[ChecklistTaskOut]
+
+
+class EmployeeChecklistsOut(BaseModel):
+    service_date: date
+    checklists: list[EmployeeChecklistOut]
+
+
+class ChecklistTaskUpdate(BaseModel):
+    service_date: date
+    completed: bool
+
+
+class ChecklistTaskUpdateOut(BaseModel):
+    completed_at: Optional[datetime]
 
 
 class EmployeeOut(BaseModel):

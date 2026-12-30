@@ -1,10 +1,10 @@
 import argparse
-import os
 from sqlalchemy import Integer, create_engine, func, inspect, select, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.pool import NullPool
 
 from app import models as _models
+from app.core.config import settings
 from app.db import Base, normalize_database_url
 
 
@@ -81,7 +81,12 @@ def _reset_postgres_sequences(connection: Connection) -> None:
             )
 
 
-def copy_data(source_engine: Engine, target_engine: Engine) -> dict[str, int]:
+def copy_data(
+    source_engine: Engine,
+    target_engine: Engine,
+    *,
+    replace_target: bool = False,
+) -> dict[str, int]:
     if source_engine.dialect.name != "sqlite":
         raise ValueError("The source database must be SQLite.")
     if target_engine.dialect.name not in {"postgresql", "sqlite"}:
@@ -93,7 +98,7 @@ def copy_data(source_engine: Engine, target_engine: Engine) -> dict[str, int]:
     populated_tables = sorted(
         table for table, row_count in target_counts.items() if row_count
     )
-    if populated_tables:
+    if populated_tables and not replace_target:
         raise RuntimeError(
             "The target database is not empty; no rows were copied. "
             f"Tables with existing rows: {populated_tables}"
@@ -101,6 +106,9 @@ def copy_data(source_engine: Engine, target_engine: Engine) -> dict[str, int]:
 
     with source_engine.connect() as source_connection:
         with target_engine.begin() as target_connection:
+            if replace_target:
+                for table in reversed(Base.metadata.sorted_tables):
+                    target_connection.execute(table.delete())
             for table in Base.metadata.sorted_tables:
                 result = source_connection.execution_options(
                     stream_results=True
@@ -117,17 +125,22 @@ def copy_data(source_engine: Engine, target_engine: Engine) -> dict[str, int]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Copy all current application data from SQLite to an empty PostgreSQL database."
+        description="Copy all current application data from SQLite to PostgreSQL."
     )
     parser.add_argument(
         "--execute",
         action="store_true",
         help="Perform the copy. Without this flag, only print source row counts.",
     )
+    parser.add_argument(
+        "--replace-target",
+        action="store_true",
+        help="Replace existing application rows in the target instead of requiring it to be empty.",
+    )
     args = parser.parse_args()
 
-    source_url = os.getenv("SQLITE_SOURCE_URL", "sqlite:///./red_cinemas.db")
-    target_url = os.getenv("DATABASE_URL_UNPOOLED")
+    source_url = settings.sqlite_source_url
+    target_url = settings.database_url_unpooled
     if not target_url:
         raise SystemExit("Set DATABASE_URL_UNPOOLED to the Neon direct connection string.")
 
@@ -149,17 +162,24 @@ def main() -> None:
         counts = _row_counts(source_engine)
         target_counts = _row_counts(target_engine)
         populated = sorted(name for name, count in target_counts.items() if count)
-        if populated:
+        if populated and not args.replace_target:
             raise SystemExit(
                 "Target is not empty; no data was copied. "
                 f"Existing application rows are in: {populated}"
             )
         print(f"SQLite source row counts: {counts}")
+        if args.replace_target:
+            print(f"Neon target row counts before replacement: {target_counts}")
+            print("Replacement preview only; no rows have been changed.")
         if args.execute:
-            copy_data(source_engine, target_engine)
+            if args.replace_target and input(
+                "This will replace all application rows in Neon. Type REPLACE to continue: "
+            ) != "REPLACE":
+                raise SystemExit("Cancelled; no rows were changed.")
+            copy_data(source_engine, target_engine, replace_target=args.replace_target)
             print("Copy completed. The SQLite source was not modified.")
         else:
-            print("Dry run only. Add --execute to copy into the empty target.")
+            print("Dry run only. Add --execute to copy.")
     finally:
         source_engine.dispose()
         target_engine.dispose()
