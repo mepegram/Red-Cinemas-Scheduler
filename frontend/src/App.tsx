@@ -162,6 +162,7 @@ function ManagerDashboard({ user }: { user: User }) {
   const [filter, setFilter] = useState<"all" | "active" | "inactive">("all");
   const [search, setSearch] = useState("");
   const [showAddEmployee, setShowAddEmployee] = useState(false);
+  const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
   const [invitation, setInvitation] = useState<{ employeeName: string; role: Role; code: string; expiresAt: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -224,6 +225,36 @@ function ManagerDashboard({ user }: { user: User }) {
     }
   }
 
+  async function updateEmployeeName(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingEmployee) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const form = new FormData(event.currentTarget);
+    const payload = {
+      first_name: String(form.get("first_name") || "").trim(),
+      last_name: String(form.get("last_name") || "").trim(),
+    };
+    try {
+      const updated = await apiRequest<Employee>(`/api/employees/${editingEmployee.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      setEmployees((current) => current
+        .map((employee) => employee.id === updated.id ? { ...employee, ...updated } : employee)
+        .sort((a, b) =>
+          a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name),
+        ));
+      setEditingEmployee(null);
+      setNotice(`Updated the name to ${updated.first_name} ${updated.last_name}.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not update employee name.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function setEmployeeActive(employee: Employee, active: boolean) {
     setError("");
     setNotice("");
@@ -281,6 +312,36 @@ function ManagerDashboard({ user }: { user: User }) {
     }
   }
 
+  function employeeActions(employee: Employee) {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setEditingEmployee(employee)}
+          className="min-h-10 rounded-lg border border-neutral-200 px-3 py-2 text-xs font-semibold text-neutral-700 hover:bg-neutral-50"
+        >
+          Edit name
+        </button>
+        {employee.active && !employee.has_account && (
+          <>
+            <button onClick={() => void createInvitation(employee)} className="min-h-10 rounded-lg px-3 py-2 text-xs font-semibold text-redcinema-700 hover:bg-red-50">
+              {employee.positions.some((position) => position.name.toLowerCase() === "manager") ? "Invite employee" : "Invite"}
+            </button>
+            {employee.positions.some((position) => position.name.toLowerCase() === "manager") && (
+              <button onClick={() => void createInvitation(employee, "MANAGER")} className="min-h-10 rounded-lg px-3 py-2 text-xs font-semibold text-neutral-700 hover:bg-neutral-100">Invite manager</button>
+            )}
+          </>
+        )}
+        {employee.active && employee.has_account && <span className="px-2 text-xs text-neutral-400">Account ready</span>}
+        {employee.active ? (
+          <button onClick={() => void setEmployeeActive(employee, false)} className="min-h-10 rounded-lg px-3 py-2 text-xs font-semibold text-neutral-500 hover:bg-red-50 hover:text-red-700">Remove</button>
+        ) : (
+          <button onClick={() => void setEmployeeActive(employee, true)} className="min-h-10 rounded-lg px-3 py-2 text-xs font-semibold text-redcinema-700 hover:bg-red-50">Reactivate</button>
+        )}
+      </div>
+    );
+  }
+
   return (
     <>
       <WorkspaceSidebar
@@ -320,23 +381,23 @@ function ManagerDashboard({ user }: { user: User }) {
         </div>
         {error && <p role="alert" className="mb-5 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         {notice && <p role="status" className="mb-5 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
-        <section className="mb-6 grid gap-4 sm:grid-cols-3">
-          <article className="rounded-xl border border-neutral-200 bg-white p-5">
-            <p className="text-sm font-medium text-neutral-500">Active employees</p>
-            <p className="mt-2 text-3xl font-bold">{activeCount}</p>
+        <section className="mb-6 grid grid-cols-3 gap-2 sm:gap-4">
+          <article className="rounded-xl border border-neutral-200 bg-white p-3 sm:p-5">
+            <p className="text-[11px] font-medium leading-tight text-neutral-500 sm:text-sm">Active</p>
+            <p className="mt-2 text-2xl font-bold sm:text-3xl">{activeCount}</p>
           </article>
-          <article className="rounded-xl border border-neutral-200 bg-white p-5">
-            <p className="text-sm font-medium text-neutral-500">Inactive employees</p>
-            <p className="mt-2 text-3xl font-bold">{employees.length - activeCount}</p>
+          <article className="rounded-xl border border-neutral-200 bg-white p-3 sm:p-5">
+            <p className="text-[11px] font-medium leading-tight text-neutral-500 sm:text-sm">Inactive</p>
+            <p className="mt-2 text-2xl font-bold sm:text-3xl">{employees.length - activeCount}</p>
           </article>
-          <article className="rounded-xl border border-neutral-200 bg-white p-5">
-            <p className="text-sm font-medium text-neutral-500">Team positions</p>
-            <p className="mt-2 text-3xl font-bold">{positions.length}</p>
+          <article className="rounded-xl border border-neutral-200 bg-white p-3 sm:p-5">
+            <p className="text-[11px] font-medium leading-tight text-neutral-500 sm:text-sm">Positions</p>
+            <p className="mt-2 text-2xl font-bold sm:text-3xl">{positions.length}</p>
           </article>
         </section>
         <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-sm">
-          <div className="flex flex-col gap-4 border-b border-neutral-200 p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex gap-1" aria-label="Employee status filter">
+          <div className="flex flex-col gap-3 border-b border-neutral-200 p-3 sm:p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap gap-1" aria-label="Employee status filter">
               {(["all", "active", "inactive"] as const).map((value) => (
                 <button
                   key={value}
@@ -354,7 +415,7 @@ function ManagerDashboard({ user }: { user: User }) {
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="Search name, phone, or position"
-                className="w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm outline-none focus:border-redcinema-500 focus:ring-2 focus:ring-redcinema-100"
+                className="min-h-11 w-full rounded-lg border border-neutral-300 px-3 py-2.5 text-sm outline-none focus:border-redcinema-500 focus:ring-2 focus:ring-redcinema-100"
               />
             </label>
           </div>
@@ -370,7 +431,34 @@ function ManagerDashboard({ user }: { user: User }) {
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            <div className="grid gap-3 p-3 sm:hidden">
+              {visibleEmployees.map((employee) => (
+                <article key={employee.id} className="rounded-xl border border-neutral-200 bg-white p-4 shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#f4eee7] font-bold text-neutral-600">
+                        {employee.first_name[0]}{employee.last_name[0]}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-bold text-neutral-900">{employee.first_name} {employee.last_name}</p>
+                        <p className="mt-0.5 truncate text-xs text-neutral-500">{employee.phone || "No phone number"}</p>
+                      </div>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${employee.active ? "bg-green-50 text-green-700" : "bg-neutral-100 text-neutral-600"}`}>
+                      {employee.active ? "Active" : "Inactive"}
+                    </span>
+                  </div>
+                  <p className="mt-3 text-xs font-medium text-neutral-600">
+                    {employee.positions.map((position) => displayPositionName(position.name)).join(", ") || "No position"}
+                  </p>
+                  <div className="mt-3 border-t border-neutral-100 pt-3">
+                    {employeeActions(employee)}
+                  </div>
+                </article>
+              ))}
+            </div>
+            <div className="hidden overflow-x-auto sm:block">
               <table className="w-full text-left text-sm">
                 <thead className="bg-neutral-50 text-xs uppercase tracking-wide text-neutral-500">
                   <tr><th className="px-5 py-3 font-semibold">Employee</th><th className="px-5 py-3 font-semibold">Position</th><th className="px-5 py-3 font-semibold">Status</th><th className="px-5 py-3 text-right font-semibold">Action</th></tr>
@@ -391,30 +479,14 @@ function ManagerDashboard({ user }: { user: User }) {
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-5 py-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          {employee.active && !employee.has_account && (
-                            <>
-                              <button onClick={() => void createInvitation(employee)} className="rounded-md px-2 py-1 font-semibold text-redcinema-700 hover:bg-red-50">
-                                {employee.positions.some((position) => position.name.toLowerCase() === "manager") ? "Invite employee" : "Invite"}
-                              </button>
-                              {employee.positions.some((position) => position.name.toLowerCase() === "manager") && (
-                                <button onClick={() => void createInvitation(employee, "MANAGER")} className="rounded-md px-2 py-1 font-semibold text-neutral-700 hover:bg-neutral-100">Invite manager</button>
-                              )}
-                            </>
-                          )}
-                          {employee.active && employee.has_account && <span className="text-xs text-neutral-400">Account ready</span>}
-                          {employee.active ? (
-                            <button onClick={() => void setEmployeeActive(employee, false)} className="rounded-md px-2 py-1 font-semibold text-neutral-500 hover:bg-red-50 hover:text-red-700">Remove</button>
-                          ) : (
-                            <button onClick={() => void setEmployeeActive(employee, true)} className="rounded-md px-2 py-1 font-semibold text-redcinema-700 hover:bg-red-50">Reactivate</button>
-                          )}
-                        </div>
+                        <div className="flex justify-end">{employeeActions(employee)}</div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </section>
             </>}
@@ -451,6 +523,40 @@ function ManagerDashboard({ user }: { user: User }) {
               <div className="flex justify-end gap-3 border-t border-neutral-100 pt-4">
                 <button type="button" onClick={() => setShowAddEmployee(false)} className="rounded-lg px-4 py-2.5 text-sm font-semibold text-neutral-600 hover:bg-neutral-100">Cancel</button>
                 <button disabled={busy} className="rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Adding..." : "Add employee"}</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+      {section === "employees" && editingEmployee && (
+        <div className="fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setEditingEmployee(null);
+        }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="edit-employee-heading" className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 id="edit-employee-heading" className="text-xl font-bold">Correct employee name</h2>
+                <p className="mt-1 text-sm text-neutral-500">This updates their team profile and schedule display.</p>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setEditingEmployee(null)} className="rounded-md px-2 py-1 text-xl text-neutral-400 hover:bg-neutral-100">×</button>
+            </div>
+            <form onSubmit={updateEmployeeName} className="mt-6 space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block text-sm font-semibold">
+                  First name
+                  <input key={`${editingEmployee.id}-first`} name="first_name" required maxLength={100} defaultValue={editingEmployee.first_name} className="mt-1.5 min-h-11 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal outline-none focus:border-redcinema-500 focus:ring-2 focus:ring-redcinema-100" />
+                </label>
+                <label className="block text-sm font-semibold">
+                  Last name
+                  <input key={`${editingEmployee.id}-last`} name="last_name" required maxLength={100} defaultValue={editingEmployee.last_name} className="mt-1.5 min-h-11 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal outline-none focus:border-redcinema-500 focus:ring-2 focus:ring-redcinema-100" />
+                </label>
+              </div>
+              {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+              <div className="flex justify-end gap-3 border-t border-neutral-100 pt-4">
+                <button type="button" onClick={() => setEditingEmployee(null)} className="min-h-11 rounded-lg px-4 py-2.5 text-sm font-semibold text-neutral-600 hover:bg-neutral-100">Cancel</button>
+                <button disabled={busy} className="min-h-11 rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">
+                  {busy ? "Saving..." : "Save name"}
+                </button>
               </div>
             </form>
           </section>

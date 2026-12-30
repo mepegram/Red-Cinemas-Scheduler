@@ -20,6 +20,7 @@ from app.models import (
     ScheduleStatus,
     Shift,
     ShiftTradeRequest,
+    TimeOffBlackoutDate,
     TimeOffRequest,
     User,
     UserRole,
@@ -1418,6 +1419,23 @@ def create_time_off(
     employee = _employee_profile(user)
     if payload.end_date < payload.start_date:
         raise HTTPException(status_code=400, detail="End date must be on or after start date")
+    blackout = (
+        db.query(TimeOffBlackoutDate)
+        .filter(
+            TimeOffBlackoutDate.blackout_date >= payload.start_date,
+            TimeOffBlackoutDate.blackout_date <= payload.end_date,
+        )
+        .order_by(TimeOffBlackoutDate.blackout_date)
+        .first()
+    )
+    if blackout is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Time-off requests are blocked on {blackout.blackout_date.isoformat()}"
+                f" ({blackout.name})."
+            ),
+        )
     existing = db.query(TimeOffRequest).filter(
         TimeOffRequest.employee_profile_id == employee.id,
         TimeOffRequest.status.in_(["pending", "Approved"]),

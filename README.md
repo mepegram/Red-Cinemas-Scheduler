@@ -74,7 +74,7 @@ Keep real values in local `.env` files or Vercel project settings, never in sour
 | `CORS_ORIGINS` | Comma-separated exact browser origins. Production requires HTTPS origins; do not use `*`. |
 | `ENABLE_DEMO_SEED` | Local demo data only. Must be `false` in production. |
 | `VITE_API_URL` | Frontend build-time API origin. Set this to the deployed backend URL in Vercel. |
-| `SQLITE_SOURCE_URL` | Optional path to a SQLite source for the one-time data-copy script; defaults to `sqlite:///./red_cinemas.db`. |
+| `SQLITE_SOURCE_URL` | SQLite source for the one-time data-copy script; defaults to `sqlite:///./red_cinemas.db`. |
 
 Generate a JWT secret locally with `python -c "import secrets; print(secrets.token_urlsafe(48))"` and copy it directly into the backend's secret environment setting. Do not commit it.
 
@@ -92,21 +92,32 @@ Generate a JWT secret locally with `python -c "import secrets; print(secrets.tok
 
 ### Copying existing SQLite data
 
-The one-time copy script preserves the SQLite source, requires the PostgreSQL target to have the migrated schema, and refuses to copy into a target that already contains application rows. It never drops or overwrites target data.
+The one-time copy script preserves the SQLite source and requires the PostgreSQL target to have the migrated schema. By default, it refuses to copy into a target that already contains application rows. To deliberately replace target application data, pass `--replace-target`; the script requires both `--execute` and the typed confirmation `REPLACE`. The delete and copy run in one transaction, so a failed copy leaves the target rows unchanged. The schema and Alembic version table are not replaced.
 
 1. Stop the local app and make a backup of `backend\red_cinemas.db`.
-2. Set `DATABASE_URL` to the Neon pooled URL and `DATABASE_URL_UNPOOLED` to the Neon direct URL. Keep `SQLITE_SOURCE_URL` at its default or set it to the backed-up database path.
+2. Set `DATABASE_URL` to the Neon pooled URL and `DATABASE_URL_UNPOOLED` to the Neon direct URL in `backend\.env`. Keep `SQLITE_SOURCE_URL` at its default or set it to the backed-up database path.
 3. Run `python -m alembic upgrade head` from `backend` to create the empty Neon schema.
-4. Preview the source row counts with `python -m scripts.copy_sqlite_to_postgres`. If the counts and target are correct, run `python -m scripts.copy_sqlite_to_postgres --execute`.
-5. If copying the current local demo database, rotate the imported demo manager password immediately with `python -m app.bootstrap_manager --reset-existing`. For a new, empty database, run `python -m app.bootstrap_manager` to create the first manager and default positions/hours.
+4. Preview source and target row counts with `python -m scripts.copy_sqlite_to_postgres --replace-target`. Confirm they are the intended databases before proceeding.
+5. To replace existing target rows, run `python -m scripts.copy_sqlite_to_postgres --replace-target --execute` and type `REPLACE` when prompted. For an empty target, use `python -m scripts.copy_sqlite_to_postgres --execute`.
+6. If copying the current local demo database, rotate the imported manager password immediately with `python -m app.bootstrap_manager --reset-existing`. For a new, empty database, run `python -m app.bootstrap_manager` to create the first manager and default positions/hours.
 
-The local SQLite file remains unchanged. Do not run the copy against a target that contains data; investigate and back it up first.
+The local SQLite file remains unchanged. Replacement removes all existing application rows in the PostgreSQL target, so check the preview carefully and take a backup before proceeding.
 
 ### Manager profiles and account setup
 
 An existing manager account without an employee profile can open **My shifts** and link itself to one active, unlinked employee profile with the **Manager** position. The link is saved to that account and cannot be changed from the page.
 
 For a new manager, create their employee profile with the **Manager** position, then choose **Invite manager** in Employees. Their single-use invitation creates a manager account already linked to that profile. The backend checks the profile's Manager position again when the invitation is used. Run `python -m alembic upgrade head` before deploying this change.
+
+### Employee name corrections and shift checklists
+
+Managers can use **Edit name** on an employee card to correct a first or last name. The correction updates the employee profile, so schedules display the corrected name without changing the employee's account or shifts.
+
+Employees with an assigned **Concessions** or **Ushers** position can open **Shift checklist**, choose their role and opening/closing shift, and mark tasks as they go. Progress is saved per employee and date. The source tasks are maintained in `backend/app/checklists.py`; repeat-round items become due again after their displayed interval.
+
+Managers can add or remove **time-off blackout dates** under **Hours & holidays**. Employees can see upcoming dates there and cannot submit a time-off request whose date range includes one. Adding a blackout does not change requests that were already submitted.
+
+Run `python -m alembic upgrade head` before deploying these features to add the checklist-progress and blackout-date tables.
 
 ## Separate Vercel projects from this repository
 

@@ -30,6 +30,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   outline-offset: 2px;
 }
 
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select {
+    min-height: 44px;
+  }
+
+  main {
+    scroll-margin-top: 4rem;
+  }
+}
+
 main.min-h-screen.bg-neutral-100 {
   background-color: #f6f3ee;
 }

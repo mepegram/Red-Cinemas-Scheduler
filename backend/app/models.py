@@ -292,3 +292,14 @@ class TimeOffRequest(Base):
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     employee: Mapped[EmployeeProfile] = relationship(back_populates="time_off_requests")
+
+
+class TimeOffBlackoutDate(Base):
+    __tablename__ = "time_off_blackout_dates"
+    __table_args__ = (
+        UniqueConstraint("blackout_date", name="uq_time_off_blackout_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    blackout_date: Mapped[date] = mapped_column(Date)
+    name: Mapped[str] = mapped_column(String(100))

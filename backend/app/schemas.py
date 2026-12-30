@@ -281,6 +281,18 @@ class TimeOffCreate(BaseModel):
     note: Optional[str] = Field(default=None, max_length=500)
 
 
+class BlackoutDateCreate(BaseModel):
+    blackout_date: date
+    name: str = Field(min_length=1, max_length=100)
+
+
+class BlackoutDateOut(BaseModel):
+    id: int
+    blackout_date: date
+    name: str
+    model_config = ConfigDict(from_attributes=True)
+
+
 class TimeOffOut(BaseModel):
     id: int
     employee_profile_id: int

@@ -58,10 +58,11 @@ export function WorkspaceSidebar<T extends string>({
         <button
           ref={menuButtonRef}
           type="button"
+          aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
           aria-expanded={mobileOpen}
           aria-controls="workspace-sidebar"
           onClick={() => setMobileOpen((open) => !open)}
-          className="min-h-10 rounded-lg border border-[#e9e1d7] bg-white px-3 text-sm font-semibold text-neutral-700"
+          className="min-h-11 rounded-lg border border-[#e9e1d7] bg-white px-4 text-sm font-semibold text-neutral-700"
         >
           {mobileOpen ? "Close" : "Menu"}
         </button>

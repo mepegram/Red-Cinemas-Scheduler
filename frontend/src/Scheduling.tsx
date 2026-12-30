@@ -1,6 +1,7 @@
 import { DragEvent, FormEvent, useEffect, useState } from "react";
 import { ApiRequestError, apiRequest } from "./lib/api";
 import { displayPositionName, formatStatusLabel } from "./lib/presentation";
+import { ShiftChecklists } from "./ShiftChecklists";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 
 type Position = { id: number; name: string; active: boolean };
@@ -110,6 +111,11 @@ type Holiday = {
   holiday_date: string;
   name: string;
   is_default: boolean;
+};
+type BlackoutDate = {
+  id: number;
+  blackout_date: string;
+  name: string;
 };
 type AvailabilityRule = {
   weekday: number;
@@ -1126,6 +1132,7 @@ export function ManagerCalendarSettings() {
   };
   const [rules, setRules] = useState<OperatingHoursRule[]>([]);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
+  const [blackoutDates, setBlackoutDates] = useState<BlackoutDate[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -1135,14 +1142,16 @@ export function ManagerCalendarSettings() {
     Promise.all([
       apiRequest<OperatingHoursRule[]>("/api/operating-hours"),
       apiRequest<Holiday[]>(`/api/holidays?start_date=${holidayRange.start}&end_date=${holidayRange.end}`),
+      apiRequest<BlackoutDate[]>("/api/blackout-dates"),
     ])
-      .then(([nextRules, nextHolidays]) => {
+      .then(([nextRules, nextHolidays, nextBlackoutDates]) => {
         setRules(nextRules.map((rule) => ({
           ...rule,
           opens_at: rule.opens_at?.slice(0, 5) || null,
           closes_at: rule.closes_at?.slice(0, 5) || null,
         })));
         setHolidays(nextHolidays);
+        setBlackoutDates(nextBlackoutDates);
       })
       .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load hours and holidays."))
       .finally(() => setLoading(false));
@@ -1213,6 +1222,45 @@ export function ManagerCalendarSettings() {
     }
   }
 
+  async function addBlackoutDate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const form = new FormData(formElement);
+    try {
+      const blackout = await apiRequest<BlackoutDate>("/api/blackout-dates", {
+        method: "POST",
+        body: JSON.stringify({
+          blackout_date: form.get("blackout_date"),
+          name: String(form.get("blackout_name") || "").trim(),
+        }),
+      });
+      setBlackoutDates((current) => [...current, blackout].sort((a, b) =>
+        a.blackout_date.localeCompare(b.blackout_date),
+      ));
+      formElement.reset();
+      setNotice("Time-off blackout date added.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not add the blackout date.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeBlackoutDate(blackout: BlackoutDate) {
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest<null>(`/api/blackout-dates/${blackout.id}`, { method: "DELETE" });
+      setBlackoutDates((current) => current.filter((item) => item.id !== blackout.id));
+      setNotice(`${blackout.name} was removed.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not remove the blackout date.");
+    }
+  }
+
   return (
     <section className="space-y-6">
       <div>
@@ -1271,6 +1319,59 @@ export function ManagerCalendarSettings() {
                     {holiday.is_default
                       ? <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-redcinema-700">General holiday</span>
                       : <button onClick={() => void removeHoliday(holiday)} className="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm font-semibold hover:bg-neutral-50">Remove</button>}
+                  </li>
+                ))}
+              </ul>}
+        </section>
+      </section>
+      <section className="grid gap-5 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+        <form onSubmit={addBlackoutDate} className="h-fit rounded-xl border border-amber-200 bg-white p-5">
+          <h2 className="text-xl font-bold">Add a time-off blackout</h2>
+          <p className="mt-1 text-sm leading-relaxed text-neutral-500">
+            Employees won’t be able to submit a time-off request that includes this date.
+          </p>
+          <label className="mt-4 block text-sm font-semibold">
+            Reason or event
+            <input
+              name="blackout_name"
+              required
+              maxLength={100}
+              placeholder="e.g. Opening weekend"
+              className="mt-1.5 min-h-11 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal"
+            />
+          </label>
+          <label className="mt-4 block text-sm font-semibold">
+            Date
+            <input
+              name="blackout_date"
+              type="date"
+              required
+              className="mt-1.5 min-h-11 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal"
+            />
+          </label>
+          <button disabled={busy} className="mt-4 min-h-11 w-full rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">
+            {busy ? "Saving..." : "Add blackout date"}
+          </button>
+        </form>
+        <section className="overflow-hidden rounded-xl border border-amber-200 bg-white">
+          <h2 className="border-b border-neutral-100 p-5 text-xl font-bold">Time-off blackout dates</h2>
+          {loading ? <p className="p-5 text-sm text-neutral-500">Loading blackout dates...</p>
+            : blackoutDates.length === 0
+              ? <p className="p-5 text-sm text-neutral-500">No blackout dates have been set.</p>
+              : <ul className="max-h-[32rem] divide-y divide-neutral-100 overflow-y-auto">
+                {blackoutDates.map((blackout) => (
+                  <li key={blackout.id} className="flex items-center justify-between gap-3 p-4">
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">{blackout.name}</p>
+                      <p className="text-sm text-neutral-500">{displayDate(blackout.blackout_date)}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void removeBlackoutDate(blackout)}
+                      className="min-h-10 shrink-0 rounded-lg border border-neutral-300 px-3 py-1.5 text-sm font-semibold hover:bg-neutral-50"
+                    >
+                      Remove
+                    </button>
                   </li>
                 ))}
               </ul>}
@@ -1562,29 +1663,46 @@ function EmployeeAvailability() {
 
 function EmployeeTimeOff() {
   const [requests, setRequests] = useState<TimeOffRequest[]>([]);
+  const [blackoutDates, setBlackoutDates] = useState<BlackoutDate[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    apiRequest<TimeOffRequest[]>("/api/time-off")
-      .then(setRequests)
+    Promise.all([
+      apiRequest<TimeOffRequest[]>("/api/time-off"),
+      apiRequest<BlackoutDate[]>("/api/blackout-dates"),
+    ])
+      .then(([nextRequests, nextBlackoutDates]) => {
+        setRequests(nextRequests);
+        setBlackoutDates(nextBlackoutDates);
+      })
       .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load requests."));
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const startDate = String(form.get("start_date") || "");
+    const endDate = String(form.get("end_date") || "");
+    const conflict = blackoutDates.find((blackout) =>
+      blackout.blackout_date >= startDate && blackout.blackout_date <= endDate,
+    );
+    if (conflict) {
+      setError(`Time off is blocked on ${displayDate(conflict.blackout_date)} (${conflict.name}).`);
+      setNotice("");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
     try {
       const created = await apiRequest<TimeOffRequest>("/api/time-off", {
         method: "POST",
         body: JSON.stringify({
-          start_date: form.get("start_date"),
-          end_date: form.get("end_date"),
+          start_date: startDate,
+          end_date: endDate,
           note: String(form.get("note") || "").trim() || null,
         }),
       });
@@ -1608,6 +1726,23 @@ function EmployeeTimeOff() {
         <label className="mt-4 block text-sm font-semibold">Start date<input name="start_date" type="date" required className="mt-1 block w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" /></label>
         <label className="mt-4 block text-sm font-semibold">End date<input name="end_date" type="date" required className="mt-1 block w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" /></label>
         <label className="mt-4 block text-sm font-semibold">Note <span className="font-normal text-neutral-500">(optional)</span><textarea name="note" maxLength={500} rows={3} className="mt-1 block w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" /></label>
+        {blackoutDates.some((blackout) => blackout.blackout_date >= dateString(new Date())) && (
+          <section className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
+            <h3 className="font-bold text-amber-950">Time-off blackout dates</h3>
+            <p className="mt-1 text-sm text-amber-900">Requests that include these dates will be blocked.</p>
+            <ul className="mt-3 space-y-2">
+              {blackoutDates
+                .filter((blackout) => blackout.blackout_date >= dateString(new Date()))
+                .slice(0, 6)
+                .map((blackout) => (
+                  <li key={blackout.id} className="flex justify-between gap-3 text-sm text-amber-950">
+                    <span className="font-semibold">{displayDate(blackout.blackout_date)}</span>
+                    <span className="text-right">{blackout.name}</span>
+                  </li>
+                ))}
+            </ul>
+          </section>
+        )}
         <button disabled={busy} className="mt-4 w-full rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Sending..." : "Submit request"}</button>
       </form>
       <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
@@ -2386,10 +2521,11 @@ export function EmployeeShiftTrades() {
 }
 
 export function EmployeeScheduling({ username }: { username: string }) {
-  type EmployeeSection = "schedule" | "open-shifts" | "availability" | "time-off" | "shift-trades";
+  type EmployeeSection = "schedule" | "checklists" | "open-shifts" | "availability" | "time-off" | "shift-trades";
   const [section, setSection] = useState<EmployeeSection>("schedule");
   const navigation = [
     { value: "schedule", label: "My shifts" },
+    { value: "checklists", label: "Shift checklist" },
     { value: "open-shifts", label: "Open shifts" },
     { value: "availability", label: "Availability" },
     { value: "shift-trades", label: "Shift trades" },
@@ -2412,6 +2548,7 @@ export function EmployeeScheduling({ username }: { username: string }) {
       <main className="min-h-screen bg-neutral-100 lg:ml-64">
         <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
         {section === "schedule" ? <EmployeePublishedSchedule username={username} />
+          : section === "checklists" ? <ShiftChecklists />
           : section === "open-shifts" ? <EmployeeOpenShifts />
             : section === "availability" ? <EmployeeAvailability />
             : section === "shift-trades" ? <EmployeeShiftTrades />
