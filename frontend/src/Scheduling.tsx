@@ -261,6 +261,20 @@ function shiftCardColors(positionName: string, availabilityWarning: boolean, isO
   }
 }
 
+function phoneShiftCardColors(positionName: string, availabilityWarning: boolean, isOpen: boolean): string {
+  if (availabilityWarning || isOpen) return "border-amber-500 bg-amber-50 text-amber-950";
+  switch (positionName.toLowerCase()) {
+    case "manager":
+      return "border-redcinema-700 bg-white text-neutral-900";
+    case "concessions":
+      return "border-orange-500 bg-white text-neutral-900";
+    case "ushers":
+      return "border-emerald-600 bg-white text-neutral-900";
+    default:
+      return "border-neutral-500 bg-white text-neutral-900";
+  }
+}
+
 function isManagerPosition(positionName: string): boolean {
   return positionName.toLowerCase() === "manager";
 }
@@ -320,7 +334,7 @@ function OperatingHoursWeekEditor({
   }
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4">
       <section role="dialog" aria-modal="true" aria-labelledby="hours-heading" className="my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -439,7 +453,7 @@ function ManagerShiftEditor({
   }
 
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4">
       <section role="dialog" aria-modal="true" aria-labelledby="shift-heading" className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
         <div className="flex items-start justify-between">
           <div>
@@ -753,17 +767,28 @@ export function ManagerScheduling() {
           setDraggedShiftId(shift.id);
         }}
         onDragEnd={() => { setDraggedShiftId(null); setDragTarget(null); }}
-        className={`rounded-sm border-l-[3px] ${showEmployeeName ? "px-3 py-3 text-sm" : "px-1.5 py-1.5 text-[10px]"} leading-tight shadow-sm ${shiftCardColors(shift.position_name, shift.availability_warning, isOpen)} ${schedule?.status === "DRAFT" && !showEmployeeName ? "cursor-grab active:cursor-grabbing" : ""} ${draggedShiftId === shift.id ? "opacity-50" : ""}`}
+        className={`border-l-[3px] ${showEmployeeName ? "px-3 py-3 text-sm" : "rounded-sm px-1.5 py-1.5 text-[10px] shadow-sm"} leading-tight ${showEmployeeName ? phoneShiftCardColors(shift.position_name, shift.availability_warning, isOpen) : shiftCardColors(shift.position_name, shift.availability_warning, isOpen)} ${schedule?.status === "DRAFT" && !showEmployeeName ? "cursor-grab active:cursor-grabbing" : ""} ${draggedShiftId === shift.id ? "opacity-50" : ""}`}
       >
-        {showEmployeeName && <p className="mb-1 font-bold">{isOpen ? "Open shift" : shift.employee_name}</p>}
-        <p className="font-bold">{displayRosterTime(shift.starts_at)}–{displayRosterTime(shift.ends_at)}</p>
-        <p className="mt-1 font-semibold uppercase tracking-wide">{displayPositionName(shift.position_name)}</p>
-        {showEmployeeName && <p className="mt-1">{((new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000).toFixed(2)} hrs</p>}
+        {showEmployeeName ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-bold">{isOpen ? "Open shift" : shift.employee_name}</p>
+              <p className="text-[11px] font-semibold uppercase text-neutral-600">{displayPositionName(shift.position_name)}</p>
+            </div>
+            <p className="mt-2 text-base font-bold">{displayRosterTime(shift.starts_at)}–{displayRosterTime(shift.ends_at)}</p>
+            <p className="mt-1 text-xs">{((new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000).toFixed(2)} hrs</p>
+          </>
+        ) : (
+          <>
+            <p className="font-bold">{displayRosterTime(shift.starts_at)}–{displayRosterTime(shift.ends_at)}</p>
+            <p className="mt-1 font-semibold uppercase tracking-wide">{displayPositionName(shift.position_name)}</p>
+          </>
+        )}
         {shift.availability_warning && <p className="mt-1 font-bold">Outside availability</p>}
         {schedule?.status === "DRAFT" && (
           <div className="mt-2 flex gap-2 border-t border-current/15 pt-2">
-            <button aria-label={`Edit ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => { setAddingShift(false); setEditingShift(shift); }} className="min-h-9 rounded px-2 font-semibold hover:bg-white/50 hover:underline">Edit</button>
-            <button aria-label={`Remove ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => void removeShift(shift)} className="min-h-9 rounded px-2 font-semibold opacity-75 hover:bg-white/50 hover:opacity-100 hover:underline">Remove</button>
+            <button aria-label={`Edit ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => { setAddingShift(false); setEditingShift(shift); }} className={`${showEmployeeName ? "min-h-11" : "min-h-9"} rounded px-2 font-semibold hover:bg-white/50 hover:underline`}>Edit</button>
+            <button aria-label={`Remove ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => void removeShift(shift)} className={`${showEmployeeName ? "min-h-11" : "min-h-9"} rounded px-2 font-semibold opacity-75 hover:bg-white/50 hover:opacity-100 hover:underline`}>Remove</button>
           </div>
         )}
       </article>
@@ -774,27 +799,27 @@ export function ManagerScheduling() {
     <section>
       <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
-          <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Scheduling</p>
-          <h1 className="mt-1 text-3xl font-bold text-neutral-950">{viewMode === "week" ? "Weekly schedule" : "Monthly schedule"}</h1>
-          <p className="mt-1 text-neutral-500">Build shifts, check operating hours and holidays, then publish the week.</p>
+          <p className="hidden text-sm font-semibold uppercase tracking-wider text-redcinema-600 lg:block">Scheduling</p>
+          <h1 className="mt-1 text-[1.7rem] font-bold tracking-tight text-neutral-950 sm:text-3xl">{viewMode === "week" ? "Weekly schedule" : "Monthly schedule"}</h1>
+          <p className="mt-1 hidden text-sm text-neutral-500 lg:block lg:text-base">Build shifts, check operating hours and holidays, then publish the week.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-lg border border-neutral-200 bg-white p-1">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="grid w-full grid-cols-2 rounded border border-neutral-300 bg-white p-1 sm:flex sm:w-auto lg:rounded-xl lg:border-neutral-200">
             {(["week", "month"] as const).map((mode) => (
-              <button key={mode} aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)} className={`rounded-md px-3 py-1.5 text-sm font-semibold capitalize ${viewMode === mode ? "bg-red-50 text-redcinema-700" : "text-neutral-500 hover:bg-neutral-50"}`}>View {mode}</button>
+              <button key={mode} aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)} className={`min-h-10 rounded px-3 py-1.5 text-sm font-semibold capitalize lg:rounded-lg ${viewMode === mode ? "bg-neutral-800 text-white lg:bg-red-50 lg:text-redcinema-700" : "text-neutral-600 hover:bg-neutral-50"}`}>View {mode}</button>
             ))}
           </div>
-          <div className="flex w-full items-center gap-2 sm:w-auto">
-          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, -7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).start, -1))))} aria-label={viewMode === "week" ? "Previous week" : "Previous month"} className="min-h-11 min-w-11 rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold hover:bg-neutral-50">‹</button>
-          <button onClick={() => setWeekStart(sundayOf(new Date()))} className="min-h-11 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Today</button>
-          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, 7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).end, 1))))} aria-label={viewMode === "week" ? "Next week" : "Next month"} className="min-h-11 min-w-11 rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold">›</button>
-          <span className="flex-1 text-center text-sm font-bold text-neutral-800 sm:min-w-36">{viewMode === "week" ? weekRange(weekStart) : monthLabel(weekStart)}</span>
+          <div className="flex w-full min-w-0 items-center gap-1 rounded border border-neutral-300 bg-white p-1 sm:w-auto lg:rounded-xl lg:border-neutral-200">
+          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, -7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).start, -1))))} aria-label={viewMode === "week" ? "Previous week" : "Previous month"} className="min-h-11 min-w-11 rounded-lg text-xl font-semibold text-neutral-600 hover:bg-neutral-50">‹</button>
+          <span className="min-w-0 flex-1 text-center text-xs font-bold text-neutral-800 sm:min-w-36 sm:text-sm">{viewMode === "week" ? weekRange(weekStart) : monthLabel(weekStart)}</span>
+          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, 7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).end, 1))))} aria-label={viewMode === "week" ? "Next week" : "Next month"} className="min-h-11 min-w-11 rounded-lg text-xl font-semibold text-neutral-600 hover:bg-neutral-50">›</button>
+          <button onClick={() => setWeekStart(sundayOf(new Date()))} className="min-h-11 rounded bg-neutral-100 px-3 text-xs font-bold text-neutral-700 hover:bg-neutral-200 lg:rounded-lg">Today</button>
           </div>
         </div>
       </div>
       {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       {notice && <p role="status" className="mb-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-white p-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded border border-neutral-300 bg-white p-4 lg:rounded-xl lg:border-neutral-200">
         <div className="flex flex-wrap items-center gap-4">
           {viewMode === "week" ? (
             <span className={`rounded-full px-3 py-1 text-xs font-bold ${schedule?.status === "PUBLISHED" ? "bg-green-50 text-green-700" : "bg-amber-50 text-amber-800"}`}>
@@ -805,15 +830,15 @@ export function ManagerScheduling() {
           <span className="text-sm text-neutral-600">{displayedScheduledHours.toFixed(1)} scheduled hours</span>
         </div>
         {viewMode === "week" ? (
-          <div className="flex flex-wrap gap-2">
-            <button onClick={() => setShowHoursEditor(true)} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Edit this week’s hours</button>
-            <button disabled={loading || copyBusy || schedule?.week_start !== weekStart || !schedule?.shifts.length} onClick={() => void copyToNextWeek()} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">{copyBusy ? "Copying..." : "Copy to next week"}</button>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
+            <button onClick={() => setShowHoursEditor(true)} className="min-h-11 rounded-lg border border-neutral-300 px-2 py-2 text-xs font-semibold hover:bg-neutral-50 sm:px-3 sm:text-sm">Edit this week’s hours</button>
+            <button disabled={loading || copyBusy || schedule?.week_start !== weekStart || !schedule?.shifts.length} onClick={() => void copyToNextWeek()} className="min-h-11 rounded-lg border border-neutral-300 px-2 py-2 text-xs font-semibold hover:bg-neutral-50 disabled:opacity-50 sm:px-3 sm:text-sm">{copyBusy ? "Copying..." : "Copy to next week"}</button>
             {schedule?.status === "PUBLISHED" ? (
-              <button disabled={publishBusy || copyBusy} onClick={() => void changePublication(false)} className="rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">Unpublish</button>
+              <button disabled={publishBusy || copyBusy} onClick={() => void changePublication(false)} className="min-h-11 rounded-lg border border-neutral-300 px-3 py-2 text-sm font-semibold hover:bg-neutral-50 disabled:opacity-50">Unpublish</button>
             ) : (
               <>
-                <button disabled={busy || copyBusy || !employees.length} onClick={() => { setEditingShift(null); setAddingShift(true); }} className="rounded-lg border border-redcinema-200 px-3 py-2 text-sm font-bold text-redcinema-700 hover:bg-red-50 disabled:opacity-50">+ Add shift</button>
-                <button disabled={publishBusy || copyBusy || !schedule?.shifts.length} onClick={() => void changePublication(true)} className="rounded-lg bg-redcinema-600 px-3 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50">{publishBusy ? "Publishing..." : "Publish week"}</button>
+                <button disabled={busy || copyBusy || !employees.length} onClick={() => { setEditingShift(null); setAddingShift(true); }} className="min-h-11 rounded-lg border border-redcinema-200 px-3 py-2 text-sm font-bold text-redcinema-700 hover:bg-red-50 disabled:opacity-50">+ Add shift</button>
+                <button disabled={publishBusy || copyBusy || !schedule?.shifts.length} onClick={() => void changePublication(true)} className="min-h-11 rounded-lg bg-redcinema-600 px-3 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50">{publishBusy ? "Publishing..." : "Publish week"}</button>
               </>
             )}
           </div>
@@ -949,7 +974,7 @@ export function ManagerScheduling() {
             </p>
           </div>
           </div>
-          <div className="space-y-3 lg:hidden">
+          <div className="overflow-hidden rounded border border-neutral-300 bg-white lg:hidden">
             {days.map((day) => {
               const index = dateFromString(day).getDay();
               const calendarDay = calendarByDate.get(day);
@@ -963,24 +988,26 @@ export function ManagerScheduling() {
               const date = dateFromString(day);
               const isToday = day === dateString(new Date());
               return (
-                <section key={day} className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${calendarDay?.holiday_name ? "border-red-200" : "border-[#e9e1d7]"}`}>
-                  <header className={`border-b px-3 py-2 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-[#f0d6c2] bg-[#fff5ec]" : "border-[#eee8df] bg-[#faf8f5]"}`}>
+                <section key={day} className="border-b border-neutral-200 bg-white last:border-b-0">
+                  <header className={`${dayShifts.length ? "border-b" : ""} border-l-[3px] px-4 py-3 ${calendarDay?.holiday_name || isToday ? "border-l-redcinema-600 bg-red-50" : "border-l-transparent bg-white"} border-b-neutral-200`}>
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className={`text-xs font-bold uppercase tracking-wide ${isToday ? "text-redcinema-700" : "text-neutral-500"}`}>{isToday ? "Today · " : ""}{WEEKDAYS[index]}</p>
                         <p className="font-bold text-neutral-900">{date.toLocaleDateString([], { month: "long", day: "numeric" })}</p>
                         {calendarDay?.holiday_name && <p className="mt-1 text-sm font-bold text-red-700">{calendarDay.holiday_name}</p>}
                       </div>
-                      <p className="max-w-[45%] text-right text-xs font-medium text-neutral-500">
-                        {calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at
-                          ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}`
-                          : "Hours not set"}
-                      </p>
+                      <div className="max-w-[45%] text-right">
+                        <p className="text-xs font-medium text-neutral-500">
+                          {calendarDay?.is_closed ? "Closed" : calendarDay?.opens_at && calendarDay.closes_at
+                            ? `${displayOperatingTime(calendarDay.opens_at)}–${displayOperatingTime(calendarDay.closes_at)}`
+                            : "Hours not set"}
+                        </p>
+                        {dayShifts.length === 0 && <p className="mt-1 text-xs text-neutral-500">No shifts scheduled</p>}
+                      </div>
                     </div>
                   </header>
-                  <div className="space-y-2 p-2">
-                    {dayShifts.length === 0 ? <p className="py-1 text-center text-sm text-neutral-400">No shifts scheduled</p>
-                      : dayShifts.map((shift, shiftIndex) => (
+                  {dayShifts.length > 0 && <div className="space-y-2 p-2">
+                    {dayShifts.map((shift, shiftIndex) => (
                         <Fragment key={shift.id}>
                           {(shiftIndex === 0 || isManagerShift(dayShifts[shiftIndex - 1]) !== isManagerShift(shift)) && (
                             <p className="px-1 text-[11px] font-bold uppercase tracking-wide text-neutral-500">
@@ -990,12 +1017,12 @@ export function ManagerScheduling() {
                           {renderRosterShift(shift, shift.employee_profile_id === null, true)}
                         </Fragment>
                       ))}
-                  </div>
-                  {dayShifts.length > 0 && <footer className="border-t border-[#eee8df] bg-[#faf8f5] px-4 py-2 text-right text-sm font-semibold text-neutral-600">{dayShifts.length} shifts · {dayHours.toFixed(1)} hrs</footer>}
+                  </div>}
+                  {dayShifts.length > 0 && <footer className="border-t border-neutral-200 bg-neutral-50 px-4 py-2 text-right text-sm font-semibold text-neutral-600">{dayShifts.length} shifts · {dayHours.toFixed(1)} hrs</footer>}
                 </section>
               );
             })}
-            {schedule?.status === "DRAFT" && <p className="rounded-lg bg-neutral-100 p-3 text-xs text-neutral-600">Tap Edit on a shift to change its employee, date or time. Drag-and-drop is available on larger screens.</p>}
+            {schedule?.status === "DRAFT" && <p className="bg-neutral-50 p-3 text-xs text-neutral-600">Tap Edit on a shift to change its employee, date or time. Drag-and-drop is available on larger screens.</p>}
           </div>
           </>
           ) : (
@@ -1605,8 +1632,8 @@ export function EmployeeAvailability() {
   }
 
   return (
-    <section className="rounded-xl border border-neutral-200 bg-white p-5 sm:p-6">
-      <h2 className="text-xl font-bold">Weekly availability</h2>
+    <section className="rounded border border-neutral-300 bg-white p-4 sm:p-6 lg:rounded-2xl lg:border-[#e9e1d7] lg:shadow-sm">
+      <h2 className="text-2xl font-bold tracking-tight">Weekly availability</h2>
       <p className="mt-1 text-sm text-neutral-500">Choose when you are normally available. Managers may override availability when building the schedule.</p>
       {!configured && <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Availability is not set yet. Days left unchecked will be treated as unavailable after you save.</p>}
       {error && <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -1614,40 +1641,40 @@ export function EmployeeAvailability() {
       <form onSubmit={save} className="mt-5">
         <div className="divide-y divide-neutral-100">
           {rules.map((rule) => (
-            <div key={rule.weekday} className="grid items-center gap-3 py-3 sm:grid-cols-[130px_130px_160px_1fr_1fr]">
+            <div key={rule.weekday} className="grid grid-cols-2 items-center gap-x-3 gap-y-1 py-3 sm:grid-cols-[130px_130px_160px_1fr_1fr] sm:gap-3">
               <span className="font-semibold">{WEEKDAYS[rule.weekday]}</span>
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={rule.available} onChange={(event) => updateRule(rule.weekday, { available: event.target.checked })} className="accent-red-600" />
+              <label className="flex min-h-11 items-center gap-2 text-sm">
+                <input type="checkbox" checked={rule.available} onChange={(event) => updateRule(rule.weekday, { available: event.target.checked })} className="h-5 w-5 accent-red-600" />
                 Available
               </label>
               {rule.available ? (
                 <>
-                  <label className="flex items-center gap-2 text-sm">
+                  <label className="col-span-2 flex min-h-11 items-center gap-2 text-sm sm:col-span-1">
                     <input
                       type="checkbox"
                       checked={rule.start_time === null && rule.end_time === null}
                       onChange={(event) => updateRule(rule.weekday, event.target.checked
                         ? { start_time: null, end_time: null }
                         : { start_time: "09:00", end_time: "17:00" })}
-                      className="accent-red-600"
+                      className="h-5 w-5 accent-red-600"
                     />
                     Open (any time)
                   </label>
                   {rule.start_time === null && rule.end_time === null ? (
-                    <span className="text-sm text-neutral-500 sm:col-span-2">Available all day</span>
+                    <span className="col-span-2 text-sm text-neutral-500">Available all day</span>
                   ) : (
                     <>
-                      <label className="text-xs font-semibold text-neutral-500">From<input aria-label={`${WEEKDAYS[rule.weekday]} available from`} type="time" required value={rule.start_time || ""} onChange={(event) => updateRule(rule.weekday, { start_time: event.target.value })} className="mt-1 block w-full rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
-                      <label className="text-xs font-semibold text-neutral-500">Until<input aria-label={`${WEEKDAYS[rule.weekday]} available until`} type="time" required value={rule.end_time || ""} onChange={(event) => updateRule(rule.weekday, { end_time: event.target.value })} className="mt-1 block w-full rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
+                      <label className="min-w-0 text-xs font-semibold text-neutral-500">From<input aria-label={`${WEEKDAYS[rule.weekday]} available from`} type="time" required value={rule.start_time || ""} onChange={(event) => updateRule(rule.weekday, { start_time: event.target.value })} className="mt-1 block w-full min-w-0 rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
+                      <label className="min-w-0 text-xs font-semibold text-neutral-500">Until<input aria-label={`${WEEKDAYS[rule.weekday]} available until`} type="time" required value={rule.end_time || ""} onChange={(event) => updateRule(rule.weekday, { end_time: event.target.value })} className="mt-1 block w-full min-w-0 rounded-md border border-neutral-300 px-2 py-2 text-sm text-neutral-900" /></label>
                     </>
                   )}
                 </>
-              ) : <span className="text-sm text-neutral-400 sm:col-span-3">Unavailable</span>}
+              ) : <span className="col-span-2 text-sm text-neutral-500 sm:col-span-3">Unavailable</span>}
             </div>
           ))}
         </div>
         <div className="mt-5 flex justify-end border-t border-neutral-100 pt-4">
-          <button disabled={busy} className="rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Saving..." : "Save availability"}</button>
+          <button disabled={busy} className="min-h-11 w-full rounded-xl bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60 sm:w-auto">{busy ? "Saving..." : "Save availability"}</button>
         </div>
       </form>
     </section>
@@ -1889,7 +1916,7 @@ function EmployeeScheduleCalendar({
       </div>
       {viewMode === "week" ? (
         <>
-          <div className="space-y-2 lg:hidden">
+          <div className="overflow-hidden rounded border border-neutral-300 bg-white lg:hidden">
             {days.map((day) => {
               const calendarDay = calendarByDate.get(day);
               const dayShifts = shiftsByDate.get(day) || [];
@@ -1900,21 +1927,20 @@ function EmployeeScheduleCalendar({
               const date = dateFromString(day);
               const isToday = day === dateString(new Date());
               return (
-                <section key={day} className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${calendarDay?.holiday_name ? "border-red-200" : "border-[#e9e1d7]"}`}>
-                  <header className={`border-b px-3 py-2 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-[#f0d6c2] bg-[#fff5ec]" : "border-[#eee8df] bg-[#faf8f5]"}`}>
+                <section key={day} className="border-b border-neutral-200 bg-white last:border-b-0">
+                  <header className={`${dayShifts.length ? "border-b" : ""} border-l-[3px] px-4 py-3 ${calendarDay?.holiday_name || isToday ? "border-l-redcinema-600 bg-red-50" : "border-l-transparent bg-white"} border-b-neutral-200`}>
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className={`text-xs font-bold uppercase tracking-wide ${isToday ? "text-redcinema-700" : "text-neutral-500"}`}>{isToday ? "Today · " : ""}{WEEKDAYS[date.getDay()]}</p>
                         <p className="font-bold text-neutral-900">{date.toLocaleDateString([], { month: "long", day: "numeric" })}</p>
                         {calendarDay?.holiday_name && <p className="mt-1 text-sm font-bold text-red-700">{calendarDay.holiday_name}</p>}
                       </div>
+                      <span className="py-1 text-xs font-semibold text-neutral-500">{dayShifts.length === 0 ? "Day off" : `${dayShifts.length} ${dayShifts.length === 1 ? "shift" : "shifts"}`}</span>
                     </div>
                   </header>
-                  <div className="space-y-2 p-2">
-                    {dayShifts.length === 0 ? (
-                      <p className="py-1 text-center text-sm text-neutral-400">Day off</p>
-                    ) : dayShifts.map((shift) => (
-                      <article key={shift.id} className={`rounded-xl border-l-4 px-3 py-2 text-sm ${shiftCardColors(shift.position_name, false, false)}`}>
+                  {dayShifts.length > 0 && <div className="space-y-2 p-2">
+                    {dayShifts.map((shift) => (
+                      <article key={shift.id} className={`border-l-4 px-3 py-2 text-sm ${phoneShiftCardColors(shift.position_name, false, false)}`}>
                         <p className="text-base font-bold">{displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
                         <p className="font-semibold">{displayPositionName(shift.position_name)} · {shiftDurationHours(shift.starts_at, shift.ends_at).toFixed(2)} hrs</p>
                         {shift.coworkers.length > 0 && (
@@ -1931,8 +1957,8 @@ function EmployeeScheduleCalendar({
                         )}
                       </article>
                     ))}
-                  </div>
-                  {dayShifts.length > 1 && <footer className="border-t border-[#eee8df] bg-[#faf8f5] px-4 py-2 text-right text-sm font-semibold text-neutral-600">Day total · {dayHours.toFixed(2)} hours</footer>}
+                  </div>}
+                  {dayShifts.length > 1 && <footer className="border-t border-neutral-200 bg-neutral-50 px-4 py-2 text-right text-sm font-semibold text-neutral-600">Day total · {dayHours.toFixed(2)} hours</footer>}
                 </section>
               );
             })}
@@ -2096,13 +2122,14 @@ function EmployeePublishedSchedule({ username }: { username: string }) {
     <section>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold">My shifts</h2>
-          <p className="mt-1 text-sm text-neutral-500">Your shifts, hours and coworkers for the selected week.</p>
+          <p className="hidden text-xs font-bold uppercase tracking-wider text-redcinema-600 lg:block">Your schedule</p>
+          <h2 className="mt-1 text-[1.7rem] font-bold tracking-tight text-neutral-950">My shifts</h2>
+          <p className="mt-1 hidden text-sm text-neutral-500 lg:block">Your shifts, hours and coworkers for the selected week.</p>
         </div>
-        <div className="flex items-center gap-2 rounded-xl border border-neutral-200 bg-white p-1.5">
-          <button type="button" onClick={() => setWeekStart(addDays(weekStart, -7))} aria-label="Previous week" className="grid h-9 w-9 place-items-center rounded-lg text-lg font-semibold text-neutral-600 hover:bg-neutral-100">‹</button>
-          <span className="min-w-[145px] text-center text-sm font-bold text-neutral-800">{weekRange(weekStart)}</span>
-          <button type="button" onClick={() => setWeekStart(addDays(weekStart, 7))} aria-label="Next week" className="grid h-9 w-9 place-items-center rounded-lg text-lg font-semibold text-neutral-600 hover:bg-neutral-100">›</button>
+        <div className="flex w-full items-center gap-2 rounded border border-neutral-300 bg-white p-1 sm:w-auto lg:rounded-xl lg:border-neutral-200">
+          <button type="button" onClick={() => setWeekStart(addDays(weekStart, -7))} aria-label="Previous week" className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-xl font-semibold text-neutral-600 hover:bg-neutral-100">‹</button>
+          <span className="min-w-0 flex-1 text-center text-sm font-bold text-neutral-800 sm:min-w-[145px]">{weekRange(weekStart)}</span>
+          <button type="button" onClick={() => setWeekStart(addDays(weekStart, 7))} aria-label="Next week" className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-xl font-semibold text-neutral-600 hover:bg-neutral-100">›</button>
         </div>
       </div>
       {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -2522,6 +2549,7 @@ export function EmployeeScheduling({ username }: { username: string }) {
         workspaceLabel="Employee workspace"
         username={username}
         items={navigation}
+        mobileShortcuts={["schedule", "availability", "messages"]}
         activeSection={section}
         onSelect={setSection}
         onSignOut={() => {
@@ -2530,8 +2558,8 @@ export function EmployeeScheduling({ username }: { username: string }) {
           window.location.reload();
         }}
       />
-      <main className="min-h-screen bg-neutral-100 lg:ml-64">
-        <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
+      <main className="min-h-screen bg-neutral-100 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:ml-64 lg:pb-0">
+        <div className="mx-auto max-w-5xl px-4 py-5 sm:px-6 sm:py-6">
         {section === "schedule" ? <EmployeePublishedSchedule username={username} />
           : section === "open-shifts" ? <EmployeeOpenShifts />
             : section === "availability" ? <EmployeeAvailability />

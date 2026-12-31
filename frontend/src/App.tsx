@@ -354,12 +354,13 @@ function ManagerDashboard({ user }: { user: User }) {
         workspaceLabel="Manager workspace"
         username={user.username}
         items={MANAGER_NAVIGATION}
+        mobileShortcuts={["schedule", "my-shifts", "messages"]}
         activeSection={section}
         onSelect={setSection}
         onSignOut={signOut}
       />
-      <main className="min-h-screen bg-neutral-100 lg:ml-64">
-        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <main className="min-h-screen bg-neutral-100 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:ml-64 lg:pb-0">
+        <div className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
         {section === "schedule" ? <ManagerScheduling />
           : section === "my-shifts" ? (
             <ManagerOwnSchedule
@@ -502,7 +503,7 @@ function ManagerDashboard({ user }: { user: User }) {
         </div>
       </main>
       {section === "employees" && showAddEmployee && (
-        <div className="fixed inset-0 z-10 flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4" onMouseDown={(event) => {
+        <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setShowAddEmployee(false);
         }}>
           <section role="dialog" aria-modal="true" aria-labelledby="add-employee-heading" className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
@@ -538,7 +539,7 @@ function ManagerDashboard({ user }: { user: User }) {
         </div>
       )}
       {section === "employees" && editingEmployee && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4" onMouseDown={(event) => {
+        <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setEditingEmployee(null);
         }}>
           <section role="dialog" aria-modal="true" aria-labelledby="edit-employee-heading" className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
@@ -572,7 +573,7 @@ function ManagerDashboard({ user }: { user: User }) {
         </div>
       )}
       {section === "employees" && invitation && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-neutral-950/50 p-4">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-neutral-950/50 p-4">
           <section role="dialog" aria-modal="true" aria-labelledby="invitation-heading" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
             <h2 id="invitation-heading" className="text-xl font-bold">Invite {invitation.employeeName}</h2>
             <p className="mt-2 text-sm text-neutral-600">

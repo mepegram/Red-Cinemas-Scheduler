@@ -17,7 +17,7 @@ body {
   background: #f6f3ee;
 }
 
-button, input, select {
+button, input, select, textarea {
   font: inherit;
 }
 
@@ -25,15 +25,17 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
   outline: 3px solid #e5a29a;
   outline-offset: 2px;
 }
 
 @media (max-width: 639px) {
   input:not([type="checkbox"]):not([type="radio"]),
-  select {
+  select,
+  textarea {
     min-height: 44px;
+    font-size: 16px;
   }
 
   main {
@@ -43,6 +45,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 
 main.min-h-screen.bg-neutral-100 {
   background-color: #f6f3ee;
+}
+
+@media (max-width: 1023px) {
+  main.min-h-screen.bg-neutral-100 {
+    background-color: #f1f1f0;
+  }
 }
 
 nav[aria-label="Manager workspace sections"],

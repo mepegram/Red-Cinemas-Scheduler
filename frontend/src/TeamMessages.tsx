@@ -97,20 +97,23 @@ function MessageChannel({ channel, canPost }: { channel: Channel; canPost: boole
   }
 
   return (
-    <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
+    <section className="overflow-hidden rounded border border-neutral-300 bg-white lg:rounded-2xl lg:border-[#e9e1d7] lg:shadow-sm">
       {error && <p role="alert" className="m-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       {loadError && <p role="alert" className="m-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{loadError}</p>}
-      <div className="max-h-[55vh] space-y-3 overflow-y-auto p-4" aria-live="polite">
+      <div className="max-h-[55vh] min-h-32 overflow-y-auto bg-white px-4 py-3 lg:space-y-3 lg:bg-[#faf8f5] lg:p-4" aria-live="polite">
         {hasOlder && <button type="button" disabled={olderBusy} onClick={() => void loadOlder()} className="text-sm font-semibold text-redcinema-700 disabled:opacity-50">{olderBusy ? "Loading..." : "Load older messages"}</button>}
         {loading ? <p className="text-sm text-neutral-500">Loading messages...</p>
           : messages.length === 0 ? <p className="text-sm text-neutral-500">No messages yet.</p>
             : messages.map((message) => (
-              <article key={message.id} className="rounded-lg bg-neutral-50 p-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-1">
-                  <p className="font-bold text-neutral-900">{message.author_name}</p>
-                  <time className="text-xs text-neutral-500" dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time>
+              <article key={message.id} className="flex gap-2.5 border-b border-neutral-200 bg-white py-3 last:border-b-0 lg:rounded-xl lg:border lg:border-[#eee8df] lg:p-3">
+                <span aria-hidden="true" className="hidden h-9 w-9 shrink-0 place-items-center rounded-full bg-red-50 text-sm font-bold text-redcinema-700 lg:grid">{message.author_name.trim().charAt(0).toUpperCase()}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                    <p className="font-bold text-neutral-900">{message.author_name}</p>
+                    <time className="text-xs text-neutral-500" dateTime={message.created_at}>{new Date(message.created_at).toLocaleString()}</time>
+                  </div>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-neutral-700">{message.content}</p>
                 </div>
-                <p className="mt-1 whitespace-pre-wrap break-words text-sm text-neutral-700">{message.content}</p>
               </article>
             ))}
       </div>
@@ -120,7 +123,7 @@ function MessageChannel({ channel, canPost }: { channel: Channel; canPost: boole
             {channel === "chat" ? "Message the team" : "Post an announcement"}
             <textarea value={content} onChange={(event) => setContent(event.target.value)} maxLength={2000} rows={3} required className="mt-2 block w-full rounded-lg border border-neutral-300 p-3 font-normal" />
           </label>
-          <button disabled={busy} className="min-h-10 rounded-lg bg-redcinema-600 px-4 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50">{busy ? "Sending..." : "Send"}</button>
+          <button disabled={busy} className="min-h-11 w-full rounded bg-redcinema-600 px-4 py-2 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-50 sm:w-auto lg:rounded-xl">{busy ? "Sending..." : "Send"}</button>
         </form>
       ) : <p className="border-t border-neutral-100 p-4 text-sm text-neutral-500">Only managers can post announcements. Everyone can reply in Team chat.</p>}
     </section>
@@ -132,13 +135,13 @@ export function TeamMessages({ isManager }: { isManager: boolean }) {
   return (
     <section>
       <div className="mb-5">
-        <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Team</p>
-        <h1 className="mt-1 text-3xl font-bold">Team messages</h1>
+        <p className="hidden text-sm font-semibold uppercase tracking-wider text-redcinema-600 lg:block">Team</p>
+        <h1 className="mt-1 text-[1.7rem] font-bold tracking-tight text-neutral-950 sm:text-3xl">Team messages</h1>
         <p className="mt-1 text-sm text-neutral-500">Messages are visible to everyone on the team and refresh automatically while this page is open.</p>
       </div>
-      <div className="mb-4 flex flex-wrap gap-2">
+      <div className="mb-4 grid grid-cols-2 border-b border-neutral-300 bg-white sm:flex sm:w-fit lg:gap-1 lg:rounded-xl lg:border lg:border-[#e9e1d7] lg:p-1">
         {([{ value: "announcements", label: "Announcements" }, { value: "chat", label: "Team chat" }] as const).map((item) => (
-          <button key={item.value} type="button" aria-pressed={channel === item.value} onClick={() => setChannel(item.value)} className={`min-h-10 rounded-lg px-4 py-2 text-sm font-semibold ${channel === item.value ? "bg-redcinema-600 text-white" : "border border-neutral-300 bg-white text-neutral-700"}`}>{item.label}</button>
+          <button key={item.value} type="button" aria-pressed={channel === item.value} onClick={() => setChannel(item.value)} className={`min-h-11 border-b-2 px-3 py-2 text-sm font-semibold lg:rounded-lg lg:border-b-0 ${channel === item.value ? "border-redcinema-600 text-redcinema-700 lg:bg-redcinema-600 lg:text-white" : "border-transparent text-neutral-600 hover:bg-neutral-50"}`}>{item.label}</button>
         ))}
       </div>
       <MessageChannel key={channel} channel={channel} canPost={isManager || channel === "chat"} />
