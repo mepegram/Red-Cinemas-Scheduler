@@ -1542,6 +1542,22 @@ def create_time_off(
     return _time_off_out(request)
 
 
+@router.delete("/time-off/{request_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_time_off(
+    request_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    request = db.get(TimeOffRequest, request_id)
+    manager = has_manager_access(user)
+    if request is None or (not manager and request.employee_profile_id != _employee_profile(user).id):
+        raise HTTPException(status_code=404, detail="Time-off request not found")
+    if not manager and request.status != "pending":
+        raise HTTPException(status_code=409, detail="Ask a manager to delete a reviewed request")
+    db.delete(request)
+    db.commit()
+
+
 @router.patch("/time-off/{request_id}", response_model=TimeOffOut)
 def review_time_off(
     request_id: int,

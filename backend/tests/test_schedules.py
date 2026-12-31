@@ -203,6 +203,14 @@ def test_manager_builds_publishes_schedule_and_employee_sees_coworkers(client, d
     assert blocked_shift.status_code == 409
     assert "approved time off" in blocked_shift.json()["detail"]
 
+    approved_url = f"/api/time-off/{approved_time_off.json()['id']}"
+    assert client.delete(approved_url, headers=sam_headers).status_code == 409
+    assert client.delete(approved_url, headers=manager_headers).status_code == 204
+    assert client.delete(approved_url, headers=manager_headers).status_code == 404
+    pending_url = f"/api/time-off/{conflicting_time_off.json()['id']}"
+    assert client.delete(pending_url, headers=sam_headers).status_code == 204
+    assert client.get("/api/time-off", headers=manager_headers).json() == []
+
     published = client.post(
         f"/api/schedules/{schedule_id}/publish",
         headers=manager_headers,
