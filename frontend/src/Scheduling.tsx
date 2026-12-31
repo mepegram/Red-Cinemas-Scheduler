@@ -1,7 +1,6 @@
-import { DragEvent, FormEvent, useEffect, useState } from "react";
+import { DragEvent, FormEvent, Fragment, useEffect, useState } from "react";
 import { ApiRequestError, apiRequest } from "./lib/api";
 import { displayPositionName, formatStatusLabel } from "./lib/presentation";
-import { ShiftChecklists } from "./ShiftChecklists";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 
 type Position = { id: number; name: string; active: boolean };
@@ -247,63 +246,16 @@ function shiftCardColors(positionName: string, availabilityWarning: boolean, isO
   }
 }
 
-function WeekDatePicker({
-  days,
-  selectedDay,
-  shiftsByDate,
-  calendarByDate,
-  onSelect,
-}: {
-  days: string[];
-  selectedDay: string;
-  shiftsByDate: ReadonlyMap<string, number>;
-  calendarByDate: ReadonlyMap<string, CalendarDay>;
-  onSelect: (day: string) => void;
-}) {
-  return (
-    <div className="rounded-2xl border border-[#e9e1d7] bg-white p-2 shadow-sm sm:p-3">
-      <div className="grid grid-cols-7 gap-1.5">
-        {days.map((day) => {
-          const date = dateFromString(day);
-          const isSelected = day === selectedDay;
-          const shiftCount = shiftsByDate.get(day) || 0;
-          const calendarDay = calendarByDate.get(day);
-          const isToday = day === dateString(new Date());
-          return (
-            <button
-              key={day}
-              type="button"
-              aria-label={`${WEEKDAYS[date.getDay()]} ${date.toLocaleDateString([], { month: "long", day: "numeric" })}${isToday ? ", today" : ""}${shiftCount ? `, ${shiftCount} shifts` : ", no shifts"}${calendarDay?.holiday_name ? `, ${calendarDay.holiday_name}` : ""}`}
-              aria-pressed={isSelected}
-              onClick={() => onSelect(day)}
-              className={`flex min-h-[60px] flex-col items-center justify-center rounded-lg border px-1 py-1.5 transition-colors ${
-                isSelected
-                  ? "border-redcinema-700 bg-redcinema-700 text-white"
-                  : calendarDay?.holiday_name
-                    ? "border-red-100 bg-red-50 text-neutral-800"
-                    : shiftCount
-                      ? "border-orange-200 bg-orange-50 text-neutral-900 hover:border-redcinema-500"
-                      : isToday
-                        ? "border-sky-200 bg-sky-50 text-neutral-700"
-                      : "border-neutral-100 bg-white text-neutral-500 hover:bg-neutral-50"
-              }`}
-            >
-              <span className={`text-[10px] font-semibold uppercase ${isSelected ? "text-red-100" : "text-neutral-500"}`}>
-                {WEEKDAYS[date.getDay()].slice(0, 3)}
-              </span>
-              <span className="mt-0.5 text-base font-bold leading-none">{date.getDate()}</span>
-              <span
-                className={`mt-1 h-1.5 w-1.5 rounded-full ${
-                  isSelected ? "bg-white" : shiftCount ? "bg-redcinema-600" : calendarDay?.holiday_name ? "bg-amber-500" : "bg-transparent"
-                }`}
-                aria-hidden="true"
-              />
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
+function isManagerPosition(positionName: string): boolean {
+  return positionName.toLowerCase() === "manager";
+}
+
+function managersFirst(
+  a: { position_name: string; starts_at: string },
+  b: { position_name: string; starts_at: string },
+): number {
+  return Number(isManagerPosition(b.position_name)) - Number(isManagerPosition(a.position_name))
+    || a.starts_at.localeCompare(b.starts_at);
 }
 
 function OperatingHoursWeekEditor({
@@ -539,7 +491,6 @@ function ManagerShiftEditor({
 
 export function ManagerScheduling() {
   const [weekStart, setWeekStart] = useState(() => sundayOf(new Date()));
-  const [selectedMobileDay, setSelectedMobileDay] = useState(() => dateString(new Date()));
   const [viewMode, setViewMode] = useState<"week" | "month">("week");
   const [schedule, setSchedule] = useState<Schedule | null>(null);
   const [monthSchedules, setMonthSchedules] = useState<Schedule[]>([]);
@@ -556,13 +507,6 @@ export function ManagerScheduling() {
   const [showHoursEditor, setShowHoursEditor] = useState(false);
   const [draggedShiftId, setDraggedShiftId] = useState<number | null>(null);
   const [dragTarget, setDragTarget] = useState<string | null>(null);
-
-  useEffect(() => {
-    const weekEnd = addDays(weekStart, 6);
-    if (selectedMobileDay < weekStart || selectedMobileDay > weekEnd) {
-      setSelectedMobileDay(weekStart);
-    }
-  }, [weekStart, selectedMobileDay]);
 
   useEffect(() => {
     let cancelled = false;
@@ -727,11 +671,6 @@ export function ManagerScheduling() {
 
   const days = weekDays(weekStart);
   const calendarByDate = new Map(calendarDays.map((day) => [day.service_date, day]));
-  const shiftsCountByDate = new Map<string, number>();
-  for (const shift of schedule?.shifts || []) {
-    const day = shift.starts_at.slice(0, 10);
-    shiftsCountByDate.set(day, (shiftsCountByDate.get(day) || 0) + 1);
-  }
   const monthDays = monthGridDates(weekStart);
   const currentMonth = monthBounds(weekStart);
   const monthShiftsByDate = new Map<string, Shift[]>();
@@ -753,9 +692,19 @@ export function ManagerScheduling() {
       (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
       0,
     );
-  const rosterEmployees = [...employees].sort((a, b) =>
-    a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name),
+  const managerIds = new Set(
+    employees
+      .filter((employee) => employee.positions.some((position) => position.active && isManagerPosition(position.name)))
+      .map((employee) => employee.id),
   );
+  const rosterEmployees = [...employees].sort((a, b) =>
+    Number(managerIds.has(b.id)) - Number(managerIds.has(a.id))
+    || a.last_name.localeCompare(b.last_name) || a.first_name.localeCompare(b.first_name),
+  );
+  const isManagerShift = (shift: Shift) => isManagerPosition(shift.position_name)
+    || (shift.employee_profile_id !== null && managerIds.has(shift.employee_profile_id));
+  const byManagerThenTime = (a: Shift, b: Shift) =>
+    Number(isManagerShift(b)) - Number(isManagerShift(a)) || a.starts_at.localeCompare(b.starts_at);
   const openShiftsByDate = new Map<string, Shift[]>();
   const employeeShiftsByCell = new Map<string, Shift[]>();
   for (const shift of schedule?.shifts || []) {
@@ -812,10 +761,12 @@ export function ManagerScheduling() {
               <button key={mode} aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)} className={`rounded-md px-3 py-1.5 text-sm font-semibold capitalize ${viewMode === mode ? "bg-red-50 text-redcinema-700" : "text-neutral-500 hover:bg-neutral-50"}`}>View {mode}</button>
             ))}
           </div>
-          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, -7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).start, -1))))} aria-label={viewMode === "week" ? "Previous week" : "Previous month"} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold hover:bg-neutral-50">‹</button>
-          <button onClick={() => setWeekStart(sundayOf(new Date()))} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Today</button>
-          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, 7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).end, 1))))} aria-label={viewMode === "week" ? "Next week" : "Next month"} className="rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold">›</button>
-          <span className="min-w-36 text-center text-sm font-bold text-neutral-800">{viewMode === "week" ? weekRange(weekStart) : monthLabel(weekStart)}</span>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, -7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).start, -1))))} aria-label={viewMode === "week" ? "Previous week" : "Previous month"} className="min-h-11 min-w-11 rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold hover:bg-neutral-50">‹</button>
+          <button onClick={() => setWeekStart(sundayOf(new Date()))} className="min-h-11 rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-neutral-50">Today</button>
+          <button onClick={() => setWeekStart(viewMode === "week" ? addDays(weekStart, 7) : sundayOf(dateFromString(addDays(monthBounds(weekStart).end, 1))))} aria-label={viewMode === "week" ? "Next week" : "Next month"} className="min-h-11 min-w-11 rounded-lg border border-neutral-300 bg-white px-3 py-2 font-semibold">›</button>
+          <span className="flex-1 text-center text-sm font-bold text-neutral-800 sm:min-w-36">{viewMode === "week" ? weekRange(weekStart) : monthLabel(weekStart)}</span>
+          </div>
         </div>
       </div>
       {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -913,8 +864,14 @@ export function ManagerScheduling() {
                 );
               })}
             </div>
-            {rosterEmployees.map((employee) => (
-              <div key={employee.id} className="grid" style={rosterGridStyle}>
+            {rosterEmployees.map((employee, employeeIndex) => (
+              <Fragment key={employee.id}>
+              {(employeeIndex === 0 || managerIds.has(rosterEmployees[employeeIndex - 1].id) !== managerIds.has(employee.id)) && (
+                <p className="border-b border-neutral-200 bg-[#f4eee7] px-3 py-1.5 text-xs font-bold uppercase tracking-wide text-neutral-700">
+                  {managerIds.has(employee.id) ? "Managers" : "Staff"}
+                </p>
+              )}
+              <div className="grid" style={rosterGridStyle}>
                 <div className="sticky left-0 z-10 flex min-h-[78px] flex-col justify-center border-b border-r border-neutral-200 bg-white px-3 py-2">
                   <p className="text-sm font-bold text-neutral-900">{employee.first_name} {employee.last_name}</p>
                   <p className="mt-1 truncate text-[10px] text-neutral-500" title={employee.positions.map((position) => displayPositionName(position.name)).join(", ")}>
@@ -944,6 +901,7 @@ export function ManagerScheduling() {
                   );
                 })}
               </div>
+              </Fragment>
             ))}
             <div className="grid bg-neutral-50" style={rosterGridStyle}>
               <div className="sticky left-0 z-10 border-r border-neutral-200 bg-neutral-50 px-3 py-2.5">
@@ -969,17 +927,12 @@ export function ManagerScheduling() {
           </div>
           </div>
           <div className="space-y-3 lg:hidden">
-            <WeekDatePicker
-              days={days}
-              selectedDay={selectedMobileDay}
-              shiftsByDate={shiftsCountByDate}
-              calendarByDate={calendarByDate}
-              onSelect={setSelectedMobileDay}
-            />
-            {[selectedMobileDay].map((day) => {
+            {days.map((day) => {
               const index = dateFromString(day).getDay();
               const calendarDay = calendarByDate.get(day);
-              const dayShifts = (schedule?.shifts || []).filter((shift) => shift.starts_at.slice(0, 10) === day);
+              const dayShifts = (schedule?.shifts || [])
+                .filter((shift) => shift.starts_at.slice(0, 10) === day)
+                .sort(byManagerThenTime);
               const dayHours = dayShifts.reduce(
                 (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
                 0,
@@ -988,11 +941,11 @@ export function ManagerScheduling() {
               const isToday = day === dateString(new Date());
               return (
                 <section key={day} className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${calendarDay?.holiday_name ? "border-red-200" : "border-[#e9e1d7]"}`}>
-                  <header className={`border-b px-4 py-4 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-[#f0d6c2] bg-[#fff5ec]" : "border-[#eee8df] bg-[#faf8f5]"}`}>
+                  <header className={`border-b px-3 py-2 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-[#f0d6c2] bg-[#fff5ec]" : "border-[#eee8df] bg-[#faf8f5]"}`}>
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className={`text-xs font-bold uppercase tracking-wide ${isToday ? "text-redcinema-700" : "text-neutral-500"}`}>{isToday ? "Today · " : ""}{WEEKDAYS[index]}</p>
-                        <p className="mt-1 font-bold text-neutral-900">{date.toLocaleDateString([], { month: "long", day: "numeric" })}</p>
+                        <p className="font-bold text-neutral-900">{date.toLocaleDateString([], { month: "long", day: "numeric" })}</p>
                         {calendarDay?.holiday_name && <p className="mt-1 text-sm font-bold text-red-700">{calendarDay.holiday_name}</p>}
                       </div>
                       <p className="max-w-[45%] text-right text-xs font-medium text-neutral-500">
@@ -1002,9 +955,18 @@ export function ManagerScheduling() {
                       </p>
                     </div>
                   </header>
-                  <div className="space-y-2 p-3">
-                    {dayShifts.length === 0 ? <p className="py-3 text-center text-sm text-neutral-400">No shifts scheduled</p>
-                      : dayShifts.map((shift) => renderRosterShift(shift, shift.employee_profile_id === null, true))}
+                  <div className="space-y-2 p-2">
+                    {dayShifts.length === 0 ? <p className="py-1 text-center text-sm text-neutral-400">No shifts scheduled</p>
+                      : dayShifts.map((shift, shiftIndex) => (
+                        <Fragment key={shift.id}>
+                          {(shiftIndex === 0 || isManagerShift(dayShifts[shiftIndex - 1]) !== isManagerShift(shift)) && (
+                            <p className="px-1 text-[11px] font-bold uppercase tracking-wide text-neutral-500">
+                              {isManagerShift(shift) ? "Managers" : "Staff"}
+                            </p>
+                          )}
+                          {renderRosterShift(shift, shift.employee_profile_id === null, true)}
+                        </Fragment>
+                      ))}
                   </div>
                   {dayShifts.length > 0 && <footer className="border-t border-[#eee8df] bg-[#faf8f5] px-4 py-2 text-right text-sm font-semibold text-neutral-600">{dayShifts.length} shifts · {dayHours.toFixed(1)} hrs</footer>}
                 </section>
@@ -1023,7 +985,7 @@ export function ManagerScheduling() {
               <div className="grid grid-cols-7">
                 {monthDays.map((day) => {
                   const calendarDay = calendarByDate.get(day);
-                  const dayShifts = monthShiftsByDate.get(day) || [];
+                  const dayShifts = [...(monthShiftsByDate.get(day) || [])].sort(byManagerThenTime);
                   const isCurrentMonth = day >= currentMonth.start && day <= currentMonth.end;
                   return (
                     <section key={day} className={`min-h-32 border-b border-r border-neutral-100 p-2 ${calendarDay?.holiday_name ? "bg-red-50/70" : "bg-white"} ${isCurrentMonth ? "" : "opacity-50"}`}>
@@ -1054,7 +1016,7 @@ export function ManagerScheduling() {
             <div className="space-y-3 lg:hidden">
               {monthDays.filter((day) => day >= currentMonth.start && day <= currentMonth.end).map((day) => {
                 const calendarDay = calendarByDate.get(day);
-                const dayShifts = monthShiftsByDate.get(day) || [];
+                const dayShifts = [...(monthShiftsByDate.get(day) || [])].sort(byManagerThenTime);
                 const dayHours = dayShifts.reduce(
                   (total, shift) => total + (new Date(shift.ends_at).getTime() - new Date(shift.starts_at).getTime()) / 3600000,
                   0,
@@ -1561,7 +1523,7 @@ export function ManagerOpenShiftRequests() {
   );
 }
 
-function EmployeeAvailability() {
+export function EmployeeAvailability() {
   const [rules, setRules] = useState<AvailabilityRule[]>(WEEKDAYS.map((_, weekday) => ({
     weekday,
     available: false,
@@ -1867,19 +1829,6 @@ function EmployeeScheduleCalendar({
     (total, shift) => total + shiftDurationHours(shift.starts_at, shift.ends_at),
     0,
   );
-  const [selectedDay, setSelectedDay] = useState(() => {
-    const today = dateString(new Date());
-    return days.includes(today) ? today : days[0];
-  });
-
-  useEffect(() => {
-    if (viewMode !== "week") return;
-    if (!days.includes(selectedDay)) {
-      const today = dateString(new Date());
-      setSelectedDay(days.includes(today) ? today : days[0]);
-    }
-  }, [weekStart, viewMode, selectedDay]);
-
   return (
     <>
       <div className="mb-3 flex items-baseline justify-between px-1">
@@ -1891,16 +1840,8 @@ function EmployeeScheduleCalendar({
       </div>
       {viewMode === "week" ? (
         <>
-          <div className="space-y-3 lg:hidden">
-            <WeekDatePicker
-              days={days}
-              selectedDay={selectedDay}
-              shiftsByDate={new Map([...shiftsByDate].map(([day, dayShifts]) => [day, dayShifts.length]))}
-              calendarByDate={calendarByDate}
-              onSelect={setSelectedDay}
-            />
-            {(() => {
-              const day = selectedDay;
+          <div className="space-y-2 lg:hidden">
+            {days.map((day) => {
               const calendarDay = calendarByDate.get(day);
               const dayShifts = shiftsByDate.get(day) || [];
               const dayHours = dayShifts.reduce(
@@ -1910,29 +1851,28 @@ function EmployeeScheduleCalendar({
               const date = dateFromString(day);
               const isToday = day === dateString(new Date());
               return (
-                <section className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${calendarDay?.holiday_name ? "border-red-200" : "border-[#e9e1d7]"}`}>
-                  <header className={`border-b px-4 py-4 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-[#f0d6c2] bg-[#fff5ec]" : "border-[#eee8df] bg-[#faf8f5]"}`}>
+                <section key={day} className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${calendarDay?.holiday_name ? "border-red-200" : "border-[#e9e1d7]"}`}>
+                  <header className={`border-b px-3 py-2 ${calendarDay?.holiday_name ? "border-red-100 bg-red-50" : isToday ? "border-[#f0d6c2] bg-[#fff5ec]" : "border-[#eee8df] bg-[#faf8f5]"}`}>
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className={`text-xs font-bold uppercase tracking-wide ${isToday ? "text-redcinema-700" : "text-neutral-500"}`}>{isToday ? "Today · " : ""}{WEEKDAYS[date.getDay()]}</p>
-                        <p className="mt-1 text-lg font-bold text-neutral-900">{date.toLocaleDateString([], { month: "long", day: "numeric" })}</p>
+                        <p className="font-bold text-neutral-900">{date.toLocaleDateString([], { month: "long", day: "numeric" })}</p>
                         {calendarDay?.holiday_name && <p className="mt-1 text-sm font-bold text-red-700">{calendarDay.holiday_name}</p>}
                       </div>
                     </div>
                   </header>
-                  <div className="space-y-2 p-3">
+                  <div className="space-y-2 p-2">
                     {dayShifts.length === 0 ? (
-                      <p className="rounded-xl bg-[#faf8f5] px-4 py-5 text-center text-sm text-neutral-500">No shift scheduled.</p>
+                      <p className="py-1 text-center text-sm text-neutral-400">Day off</p>
                     ) : dayShifts.map((shift) => (
-                      <article key={shift.id} className={`rounded-xl border-l-4 px-4 py-4 text-sm leading-relaxed ${shiftCardColors(shift.position_name, false, false)}`}>
+                      <article key={shift.id} className={`rounded-xl border-l-4 px-3 py-2 text-sm ${shiftCardColors(shift.position_name, false, false)}`}>
                         <p className="text-base font-bold">{displayTime(shift.starts_at)}–{displayTime(shift.ends_at)}</p>
-                        <p className="mt-1 font-semibold">{displayPositionName(shift.position_name)}</p>
-                        <p className="mt-1 text-neutral-700">{shiftDurationHours(shift.starts_at, shift.ends_at).toFixed(2)} hours</p>
+                        <p className="font-semibold">{displayPositionName(shift.position_name)} · {shiftDurationHours(shift.starts_at, shift.ends_at).toFixed(2)} hrs</p>
                         {shift.coworkers.length > 0 && (
-                          <details className="mt-3 border-t border-current/15 pt-2">
+                          <details className="mt-1 border-t border-current/15 pt-1">
                             <summary className="cursor-pointer py-1 font-semibold">Working with {shift.coworkers.length}</summary>
                             <ul className="mt-1 space-y-1">
-                              {shift.coworkers.map((coworker, coworkerIndex) => (
+                              {[...shift.coworkers].sort(managersFirst).map((coworker, coworkerIndex) => (
                                 <li key={`${coworker.employee_name}-${coworker.starts_at}-${coworkerIndex}`}>
                                   {coworker.employee_name} · {displayPositionName(coworker.position_name)}, {displayTime(coworker.starts_at)}–{displayTime(coworker.ends_at)}
                                 </li>
@@ -1943,10 +1883,10 @@ function EmployeeScheduleCalendar({
                       </article>
                     ))}
                   </div>
-                  {dayShifts.length > 0 && <footer className="border-t border-[#eee8df] bg-[#faf8f5] px-4 py-2 text-right text-sm font-semibold text-neutral-600">Day total · {dayHours.toFixed(2)} hours</footer>}
+                  {dayShifts.length > 1 && <footer className="border-t border-[#eee8df] bg-[#faf8f5] px-4 py-2 text-right text-sm font-semibold text-neutral-600">Day total · {dayHours.toFixed(2)} hours</footer>}
                 </section>
               );
-            })()}
+            })}
           </div>
           <div className="hidden lg:block">
             <div className="grid grid-cols-2 gap-3 2xl:grid-cols-3">
@@ -1980,7 +1920,7 @@ function EmployeeScheduleCalendar({
                             <details className="mt-1 border-t border-current/15 pt-1">
                               <summary className="cursor-pointer font-semibold">Working with {shift.coworkers.length}</summary>
                               <ul className="mt-1 space-y-1">
-                                {shift.coworkers.map((coworker, index) => (
+                                {[...shift.coworkers].sort(managersFirst).map((coworker, index) => (
                                   <li key={`${coworker.employee_name}-${coworker.starts_at}-${index}`}>
                                     {coworker.employee_name} · {displayPositionName(coworker.position_name)}, {displayTime(coworker.starts_at)}–{displayTime(coworker.ends_at)}
                                   </li>
@@ -2223,14 +2163,10 @@ export function ManagerOwnSchedule({
   }
 
   return (
-    <section className="space-y-8">
-      <div>
-        <p className="text-sm font-semibold text-redcinema-700">Manager account</p>
-        <h1 className="mt-1 text-2xl font-bold text-neutral-950">My shifts</h1>
-        <p className="mt-1 text-sm text-neutral-600">
-          {linkedProfile.first_name} {linkedProfile.last_name} · View your assigned shifts for the selected week.
-        </p>
-      </div>
+    <section className="space-y-4">
+      <p className="text-sm font-semibold text-redcinema-700">
+        Manager account · {linkedProfile.first_name} {linkedProfile.last_name}
+      </p>
       <EmployeePublishedSchedule username={username} />
     </section>
   );
@@ -2521,11 +2457,10 @@ export function EmployeeShiftTrades() {
 }
 
 export function EmployeeScheduling({ username }: { username: string }) {
-  type EmployeeSection = "schedule" | "checklists" | "open-shifts" | "availability" | "time-off" | "shift-trades";
+  type EmployeeSection = "schedule" | "open-shifts" | "availability" | "time-off" | "shift-trades";
   const [section, setSection] = useState<EmployeeSection>("schedule");
   const navigation = [
     { value: "schedule", label: "My shifts" },
-    { value: "checklists", label: "Shift checklist" },
     { value: "open-shifts", label: "Open shifts" },
     { value: "availability", label: "Availability" },
     { value: "shift-trades", label: "Shift trades" },
@@ -2548,7 +2483,6 @@ export function EmployeeScheduling({ username }: { username: string }) {
       <main className="min-h-screen bg-neutral-100 lg:ml-64">
         <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6">
         {section === "schedule" ? <EmployeePublishedSchedule username={username} />
-          : section === "checklists" ? <ShiftChecklists />
           : section === "open-shifts" ? <EmployeeOpenShifts />
             : section === "availability" ? <EmployeeAvailability />
             : section === "shift-trades" ? <EmployeeShiftTrades />

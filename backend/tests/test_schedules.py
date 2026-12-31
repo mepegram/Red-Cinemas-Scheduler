@@ -220,9 +220,16 @@ def test_manager_builds_publishes_schedule_and_employee_sees_coworkers(client, d
 def test_employees_can_offer_and_swap_published_shifts_with_manager_approval(client, db):
     seed_database(db)
     position = db.query(Position).filter(Position.name == "Concessions").one()
+    usher_position = db.query(Position).filter(Position.name == "Ushers").one()
+    manager_position = db.query(Position).filter(Position.name == "Manager").one()
     sam = EmployeeProfile(first_name="Sam", last_name="Rivera", positions=[position])
-    taylor = EmployeeProfile(first_name="Taylor", last_name="Morgan", positions=[position])
-    db.add_all([sam, taylor])
+    taylor = EmployeeProfile(first_name="Taylor", last_name="Morgan", positions=[usher_position])
+    manager_employee = EmployeeProfile(
+        first_name="Morgan",
+        last_name="Manager",
+        positions=[manager_position],
+    )
+    db.add_all([sam, taylor, manager_employee])
     db.flush()
     db.add_all([
         User(
@@ -238,6 +245,13 @@ def test_employees_can_offer_and_swap_published_shifts_with_manager_approval(cli
             password_hash=hash_password("Employee123!"),
             role=UserRole.EMPLOYEE,
             employee_profile=taylor,
+        ),
+        User(
+            username="manager-employee",
+            email="manager-employee@example.com",
+            password_hash=hash_password("ManagerEmployee123!"),
+            role=UserRole.EMPLOYEE,
+            employee_profile=manager_employee,
         ),
     ])
     today = date.today()
@@ -257,6 +271,13 @@ def test_employees_can_offer_and_swap_published_shifts_with_manager_approval(cli
         starts_at=datetime.combine(first_week, time(10)),
         ends_at=datetime.combine(first_week, time(14)),
     )
+    manager_shift = Shift(
+        schedule=offer_schedule,
+        employee=manager_employee,
+        position=manager_position,
+        starts_at=datetime.combine(first_week, time(15)),
+        ends_at=datetime.combine(first_week, time(19)),
+    )
     sam_swap_shift = Shift(
         schedule=swap_schedule,
         employee=sam,
@@ -267,17 +288,18 @@ def test_employees_can_offer_and_swap_published_shifts_with_manager_approval(cli
     taylor_swap_shift = Shift(
         schedule=swap_schedule,
         employee=taylor,
-        position=position,
+        position=usher_position,
         starts_at=datetime.combine(swap_schedule.week_start, time(15)),
         ends_at=datetime.combine(swap_schedule.week_start, time(19)),
     )
-    db.add_all([offer_shift, sam_swap_shift, taylor_swap_shift])
+    db.add_all([offer_shift, manager_shift, sam_swap_shift, taylor_swap_shift])
     db.commit()
 
     manager_login = client.post(
         "/api/auth/login",
-        json={"username": "manager", "password": "Manager123!"},
+        json={"username": "manager-employee", "password": "ManagerEmployee123!"},
     )
+    assert manager_login.json()["role"] == "MANAGER"
     manager_headers = {"Authorization": f"Bearer {manager_login.json()['access_token']}"}
     sam_login = client.post(
         "/api/auth/login",
@@ -296,7 +318,34 @@ def test_employees_can_offer_and_swap_published_shifts_with_manager_approval(cli
         json={"shift_id": offer_shift.id, "kind": "offer"},
     )
     assert offered.status_code == 201
+
+    manager_board = client.get("/api/me/shift-trades", headers=manager_headers)
+    assert all(item["id"] != offered.json()["id"] for item in manager_board.json())
+    manager_cannot_accept = client.patch(
+        f"/api/me/shift-trades/{offered.json()['id']}/response",
+        headers=manager_headers,
+        json={"accepted": True},
+    )
+    assert manager_cannot_accept.status_code == 409
+
+    manager_offer = client.post(
+        "/api/me/shift-trades",
+        headers=manager_headers,
+        json={"shift_id": manager_shift.id, "kind": "offer"},
+    )
+    assert manager_offer.status_code == 201
+    usher_cannot_accept = client.patch(
+        f"/api/me/shift-trades/{manager_offer.json()['id']}/response",
+        headers=taylor_headers,
+        json={"accepted": True},
+    )
+    assert usher_cannot_accept.status_code == 409
+
     available_offer = client.get("/api/me/shift-trades", headers=taylor_headers)
+    assert all(
+        item["id"] != manager_offer.json()["id"]
+        for item in available_offer.json()
+    )
     offered_request = next(
         request for request in available_offer.json() if request["id"] == offered.json()["id"]
     )

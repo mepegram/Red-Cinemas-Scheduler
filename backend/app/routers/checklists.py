@@ -1,13 +1,23 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, selectinload
 
-from app.checklists import CHECKLISTS, position_key, position_label
+from app.checklists import CHECKLISTS, position_label
 from app.db import get_db
-from app.dependencies import get_current_user, require_manager
-from app.models import ChecklistCompletion, EmployeeProfile, User
+from app.dependencies import require_manager
+from app.models import (
+    ChecklistCompletion,
+    EmployeeProfile,
+    OperatingHours,
+    OperatingHoursOverride,
+    Schedule,
+    ScheduleStatus,
+    Shift,
+    User,
+    UserRole,
+)
 from app.schemas import (
     ChecklistTaskOut,
     ChecklistTaskUpdate,
@@ -21,6 +31,9 @@ from app.schemas import (
 
 router = APIRouter(prefix="/api/checklists", tags=["checklists"])
 ChecklistType = Literal["opening", "closing"]
+AREAS = {"concessions", "ushers"}
+# How close to opening or closing time a shift must start or end to count for it.
+SHIFT_EDGE_WINDOW = timedelta(hours=1)
 
 
 def _employee_profile(user: User) -> EmployeeProfile:
@@ -33,13 +46,61 @@ def _employee_profile(user: User) -> EmployeeProfile:
     return profile
 
 
-def _available_positions(profile: EmployeeProfile) -> set[str]:
-    return {
-        key
+def _is_manager(profile: EmployeeProfile) -> bool:
+    if profile.user is not None and profile.user.role == UserRole.MANAGER:
+        return True
+    return any(
+        position.active and position.name.casefold() == "manager"
         for position in profile.positions
-        if position.active
-        if (key := position_key(position.name)) is not None
-    }
+    )
+
+
+def _shift_types(db: Session, profile_id: int, service_date: date) -> list[ChecklistType]:
+    """Which checklists the published shifts of this person cover on a date."""
+    day_start = datetime.combine(service_date, time.min)
+    shifts = (
+        db.query(Shift)
+        .join(Schedule, Shift.schedule_id == Schedule.id)
+        .filter(
+            Schedule.status == ScheduleStatus.PUBLISHED,
+            Shift.employee_profile_id == profile_id,
+            Shift.starts_at >= day_start,
+            Shift.starts_at < day_start + timedelta(days=1),
+        )
+        .all()
+    )
+    if not shifts:
+        return []
+
+    hours = (
+        db.query(OperatingHoursOverride)
+        .filter(OperatingHoursOverride.service_date == service_date)
+        .first()
+    ) or (
+        db.query(OperatingHours)
+        .filter(OperatingHours.weekday == (service_date.weekday() + 1) % 7)
+        .first()
+    )
+    if hours is None or hours.is_closed or hours.opens_at is None or hours.closes_at is None:
+        return ["opening", "closing"]
+
+    opens_at = datetime.combine(service_date, hours.opens_at)
+    closes_at = datetime.combine(service_date, hours.closes_at)
+    if closes_at <= opens_at:
+        closes_at += timedelta(days=1)
+
+    types: set[str] = set()
+    for shift in shifts:
+        after_open = shift.starts_at.replace(tzinfo=None) - opens_at
+        before_close = closes_at - shift.ends_at.replace(tzinfo=None)
+        covered = set()
+        if after_open <= SHIFT_EDGE_WINDOW:
+            covered.add("opening")
+        if before_close <= SHIFT_EDGE_WINDOW:
+            covered.add("closing")
+        # A mid-day shift gets whichever end of the day it is closer to.
+        types |= covered or {"opening" if after_open <= before_close else "closing"}
+    return [kind for kind in ("opening", "closing") if kind in types]
 
 
 def _task_definition(
@@ -100,12 +161,11 @@ def _build_checklists(
 def get_employee_checklists(
     service_date: date | None = None,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_manager),
 ):
     if service_date is None:
         service_date = date.today()
     profile = _employee_profile(user)
-    positions = _available_positions(profile)
     completions = (
         db.query(ChecklistCompletion)
         .filter(
@@ -120,8 +180,9 @@ def get_employee_checklists(
     }
     return EmployeeChecklistsOut(
         service_date=service_date,
+        shift_types=_shift_types(db, profile.id, service_date),
         checklists=_build_checklists(
-            positions,
+            AREAS,
             completion_by_key,
             datetime.now(timezone.utc),
         ),
@@ -165,12 +226,17 @@ def get_team_checklists(
     now = datetime.now(timezone.utc)
     checklists: list[TeamEmployeeChecklistOut] = []
     for employee in employees:
-        employee_checklists = _build_checklists(
-            _available_positions(employee),
-            completions_by_employee.get(employee.id, {}),
-            now,
+        completed = completions_by_employee.get(employee.id, {})
+        shift_types = (
+            _shift_types(db, employee.id, service_date) if _is_manager(employee) else []
         )
-        for checklist in employee_checklists:
+        used = {(position, kind) for position, kind, _task in completed}
+        for checklist in _build_checklists(AREAS, completed, now):
+            if (
+                checklist.checklist_type not in shift_types
+                and (checklist.position_key, checklist.checklist_type) not in used
+            ):
+                continue
             checklists.append(
                 TeamEmployeeChecklistOut(
                     **checklist.model_dump(),
@@ -191,11 +257,9 @@ def update_checklist_task(
     task_key: str,
     payload: ChecklistTaskUpdate,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_manager),
 ):
     profile = _employee_profile(user)
-    if position not in _available_positions(profile):
-        raise HTTPException(status_code=403, detail="This checklist is not assigned to you.")
     task = _task_definition(position, checklist_type, task_key)
     if task is None:
         raise HTTPException(status_code=404, detail="Checklist task not found.")

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiRequest } from "./lib/api";
+import { ShiftChecklists } from "./ShiftChecklists";
 
 type PositionKey = "concessions" | "ushers";
 type ChecklistType = "opening" | "closing";
@@ -44,6 +45,31 @@ function checkedTime(value: string): string {
 }
 
 export function ManagerChecklists() {
+  const [view, setView] = useState<"mine" | "team">("mine");
+
+  return (
+    <>
+      <div className="mx-auto mb-4 grid max-w-3xl grid-cols-2 gap-2 rounded-2xl border border-[#e9e1d7] bg-white p-2 shadow-sm">
+        {(["mine", "team"] as const).map((value) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={view === value}
+            onClick={() => setView(value)}
+            className={`min-h-11 rounded-xl px-3 py-2 text-sm font-bold ${
+              view === value ? "bg-[#3c1716] text-white" : "text-neutral-600 hover:bg-neutral-50"
+            }`}
+          >
+            {value === "mine" ? "My checklist" : "Manager progress"}
+          </button>
+        ))}
+      </div>
+      {view === "mine" ? <ShiftChecklists /> : <TeamChecklists />}
+    </>
+  );
+}
+
+function TeamChecklists() {
   const [serviceDate, setServiceDate] = useState(() => localDateString(new Date()));
   const [checklists, setChecklists] = useState<TeamChecklist[]>([]);
   const [position, setPosition] = useState<PositionKey>("concessions");
@@ -99,9 +125,9 @@ export function ManagerChecklists() {
         <p className="text-xs font-bold uppercase tracking-[0.18em] text-red-200">Team operations</p>
         <div className="mt-2 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <h1 className="text-2xl font-bold sm:text-3xl">Team shift checklists</h1>
+            <h1 className="text-2xl font-bold sm:text-3xl">Manager checklist progress</h1>
             <p className="mt-1 max-w-xl text-sm leading-relaxed text-red-100">
-              See each employee’s checklist progress and when each task was last checked off.
+              See what each scheduled manager has checked off and when.
             </p>
           </div>
           <label className="block text-sm font-semibold text-white">
@@ -131,9 +157,9 @@ export function ManagerChecklists() {
         </div>
       ) : checklists.length === 0 ? (
         <div className="rounded-2xl border border-[#e9e1d7] bg-white p-6 text-center shadow-sm">
-          <h2 className="text-lg font-bold text-neutral-900">No team checklists for this date</h2>
+          <h2 className="text-lg font-bold text-neutral-900">No checklists for this date</h2>
           <p className="mt-2 text-sm text-neutral-600">
-            Active employees need a Concessions or Ushers position to appear here.
+            Managers appear here once they have a shift on a published schedule.
           </p>
         </div>
       ) : (
@@ -177,7 +203,7 @@ export function ManagerChecklists() {
 
           <section className="rounded-2xl border border-[#e9e1d7] bg-white p-4 shadow-sm sm:p-5">
             <p className="text-xs font-bold uppercase tracking-wider text-redcinema-700">
-              {visibleChecklists.length} {visibleChecklists.length === 1 ? "employee" : "employees"}
+              {visibleChecklists.length} {visibleChecklists.length === 1 ? "manager" : "managers"}
             </p>
             <p className="mt-1 text-lg font-bold text-neutral-900">
               {completedCount} of {totalCount} tasks checked
@@ -186,7 +212,7 @@ export function ManagerChecklists() {
 
           {visibleChecklists.length === 0 ? (
             <p className="rounded-2xl border border-[#e9e1d7] bg-white p-6 text-center text-sm text-neutral-500">
-              No active employees have this position.
+              No manager has this checklist on this date.
             </p>
           ) : (
             <div className="space-y-3">

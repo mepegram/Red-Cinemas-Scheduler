@@ -18,6 +18,7 @@ type EmployeeChecklist = {
 };
 type EmployeeChecklistsResponse = {
   service_date: string;
+  shift_types: ChecklistType[];
   checklists: EmployeeChecklist[];
 };
 
@@ -41,6 +42,7 @@ export function ShiftChecklists() {
   const [checklists, setChecklists] = useState<EmployeeChecklist[]>([]);
   const [position, setPosition] = useState<PositionKey>("concessions");
   const [checklistType, setChecklistType] = useState<ChecklistType>("opening");
+  const [shiftTypes, setShiftTypes] = useState<ChecklistType[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingTask, setSavingTask] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -54,7 +56,9 @@ export function ShiftChecklists() {
       `/api/checklists?service_date=${encodeURIComponent(serviceDate)}`,
     )
       .then((response) => {
-        if (!cancelled) setChecklists(response.checklists);
+        if (cancelled) return;
+        setChecklists(response.checklists);
+        setShiftTypes(response.shift_types);
       })
       .catch((caught) => {
         if (!cancelled) {
@@ -78,8 +82,10 @@ export function ShiftChecklists() {
   const selectedPosition = availablePositions.includes(position)
     ? position
     : availablePositions[0];
+  const visibleTypes: ChecklistType[] = shiftTypes.length ? shiftTypes : ["opening", "closing"];
+  const selectedType = visibleTypes.includes(checklistType) ? checklistType : visibleTypes[0];
   const activeList = checklists.find(
-    (list) => list.position_key === selectedPosition && list.checklist_type === checklistType,
+    (list) => list.position_key === selectedPosition && list.checklist_type === selectedType,
   );
   const completedCount = activeList?.tasks.filter((task) => taskIsComplete(task, now)).length ?? 0;
   const progress = activeList?.tasks.length
@@ -135,7 +141,7 @@ export function ShiftChecklists() {
           <div>
             <h1 className="text-2xl font-bold sm:text-3xl">Shift checklist</h1>
             <p className="mt-1 max-w-lg text-sm leading-relaxed text-red-100">
-              Work through the opening or closing tasks for your assigned position. Your progress saves as you go.
+              Opening or closing tasks are picked from your shift on this date. Your progress saves as you go.
             </p>
           </div>
           <label className="block text-sm font-semibold text-white">
@@ -161,15 +167,17 @@ export function ShiftChecklists() {
         <div className="rounded-2xl border border-[#e9e1d7] bg-white p-8 text-center text-sm text-neutral-500">
           Loading your checklist…
         </div>
-      ) : checklists.length === 0 ? (
-        <div className="rounded-2xl border border-[#e9e1d7] bg-white p-6 text-center shadow-sm">
-          <h2 className="text-lg font-bold text-neutral-900">No checklist assigned</h2>
-          <p className="mt-2 text-sm leading-relaxed text-neutral-600">
-            Ask a manager to connect your account to a Concessions or Usher team position.
-          </p>
-        </div>
-      ) : (
+      ) : checklists.length === 0 ? null : (
         <>
+          {shiftTypes.length === 0 ? (
+            <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+              You have no published shift on this date, so pick opening or closing yourself.
+            </p>
+          ) : (
+            <p className="px-1 text-sm font-semibold capitalize text-neutral-700">
+              Your shift: {shiftTypes.join(" and ")}
+            </p>
+          )}
           <div className={`grid gap-2 rounded-2xl border border-[#e9e1d7] bg-white p-2 shadow-sm ${
             availablePositions.length > 1 ? "grid-cols-2" : "grid-cols-1"
           }`}>
@@ -192,15 +200,16 @@ export function ShiftChecklists() {
             })}
           </div>
 
+          {visibleTypes.length > 1 && (
           <div className="grid grid-cols-2 gap-2">
-            {(["opening", "closing"] as const).map((type) => (
+            {visibleTypes.map((type) => (
               <button
                 key={type}
                 type="button"
-                aria-pressed={checklistType === type}
+                aria-pressed={selectedType === type}
                 onClick={() => setChecklistType(type)}
                 className={`min-h-12 rounded-xl border px-4 py-3 text-sm font-bold capitalize shadow-sm ${
-                  checklistType === type
+                  selectedType === type
                     ? "border-redcinema-700 bg-redcinema-700 text-white"
                     : "border-[#e9e1d7] bg-white text-neutral-700 hover:bg-neutral-50"
                 }`}
@@ -209,6 +218,7 @@ export function ShiftChecklists() {
               </button>
             ))}
           </div>
+          )}
 
           {activeList && (
             <>
@@ -294,7 +304,7 @@ export function ShiftChecklists() {
                 })}
               </ol>
               <p className="rounded-xl bg-[#f4eee7] px-4 py-3 text-xs leading-relaxed text-neutral-600">
-                If you are unsure about a task or need help, check with a manager.
+                If you are unsure about a task or need help, check with another manager.
               </p>
             </>
           )}

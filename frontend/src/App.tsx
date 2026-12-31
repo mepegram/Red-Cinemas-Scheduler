@@ -3,6 +3,7 @@ import { apiRequest } from "./lib/api";
 import { displayPositionName } from "./lib/presentation";
 import { ManagerChecklists } from "./ManagerChecklists";
 import {
+  EmployeeAvailability,
   EmployeeScheduling,
   ManagerCalendarSettings,
   ManagerOwnSchedule,
@@ -14,11 +15,12 @@ import {
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
 
 type Role = "MANAGER" | "EMPLOYEE";
-type ManagerSection = "schedule" | "my-shifts" | "employees" | "checklists" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays";
+type ManagerSection = "schedule" | "my-shifts" | "availability" | "employees" | "checklists" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays";
 
 const MANAGER_NAVIGATION = [
   { value: "schedule", label: "Schedule" },
   { value: "my-shifts", label: "My shifts" },
+  { value: "availability", label: "Availability" },
   { value: "employees", label: "Employees" },
   { value: "checklists", label: "Checklists" },
   { value: "hours-holidays", label: "Hours & holidays" },
@@ -364,6 +366,7 @@ function ManagerDashboard({ user }: { user: User }) {
               employees={employees}
             />
           )
+          : section === "availability" ? <EmployeeAvailability />
           : section === "checklists" ? <ManagerChecklists />
           : section === "time-off" ? <ManagerTimeOffRequests />
             : section === "hours-holidays" ? <ManagerCalendarSettings />
@@ -435,7 +438,7 @@ function ManagerDashboard({ user }: { user: User }) {
             </div>
           ) : (
             <>
-            <div className="grid gap-3 p-3 sm:hidden">
+            <div className="grid grid-cols-1 gap-3 p-3 sm:hidden">
               {visibleEmployees.map((employee) => (
                 <article key={employee.id} className="rounded-xl border border-neutral-200 bg-white p-4 shadow-sm">
                   <div className="flex items-start justify-between gap-3">

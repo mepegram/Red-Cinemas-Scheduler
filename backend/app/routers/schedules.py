@@ -233,7 +233,7 @@ def _validate_shift(
 
     approved_time_off = db.query(TimeOffRequest).filter(
         TimeOffRequest.employee_profile_id == employee.id,
-        TimeOffRequest.status == "Approved",
+        TimeOffRequest.status == "approved",
     ).all()
     if any(
         starts_at < datetime.combine(request.end_date + timedelta(days=1), time.min)
@@ -314,15 +314,61 @@ def _shift_trade_out(
     )
 
 
+def _can_trade_with_position(employee: EmployeeProfile, position: Position) -> bool:
+    active_names = {
+        assigned_position.name.casefold()
+        for assigned_position in employee.positions
+        if assigned_position.active
+    }
+    position_name = position.name.casefold()
+    manager_name = "manager"
+    cross_trade_positions = {"concessions", "ushers"}
+
+    if manager_name in active_names or position_name == manager_name:
+        return manager_name in active_names and position_name == manager_name
+    if position_name in cross_trade_positions:
+        return bool(active_names & cross_trade_positions)
+    return any(
+        assigned_position.id == position.id and assigned_position.active
+        for assigned_position in employee.positions
+    )
+
+
+def _trade_board_position_ids(db: Session, employee: EmployeeProfile) -> list[int]:
+    active_positions = [position for position in employee.positions if position.active]
+    active_names = {position.name.casefold() for position in active_positions}
+    if "manager" in active_names:
+        return [
+            position.id
+            for position in active_positions
+            if position.name.casefold() == "manager"
+        ]
+    if active_names & {"concessions", "ushers"}:
+        return [
+            position.id
+            for position in db.query(Position).filter(Position.active.is_(True)).all()
+            if position.name.casefold() in {"concessions", "ushers"}
+        ]
+    return [position.id for position in active_positions]
+
+
 def _shift_trade_assignment_issue(
     db: Session,
     employee: EmployeeProfile,
     shift: Shift,
     excluded_shift_ids: set[int],
+    *,
+    allow_cross_position_trade: bool = False,
 ) -> str | None:
     if not employee.active:
         return "Both employees must be active"
-    if not any(position.id == shift.position_id and position.active for position in employee.positions):
+    if allow_cross_position_trade:
+        if not _can_trade_with_position(employee, shift.position):
+            return "Employee cannot trade with this position"
+    elif not any(
+        position.id == shift.position_id and position.active
+        for position in employee.positions
+    ):
         return "Employee is not assigned to this shift's position"
     overlapping_query = db.query(Shift).filter(
         Shift.employee_profile_id == employee.id,
@@ -335,7 +381,7 @@ def _shift_trade_assignment_issue(
         return "This change would create an overlapping shift"
     approved_time_off = db.query(TimeOffRequest).filter(
         TimeOffRequest.employee_profile_id == employee.id,
-        TimeOffRequest.status == "Approved",
+        TimeOffRequest.status == "approved",
     ).all()
     if any(
         shift.starts_at < datetime.combine(request.end_date + timedelta(days=1), time.min)
@@ -919,7 +965,7 @@ def review_open_shift_request(
         raise HTTPException(status_code=404, detail="Open-shift request not found")
     if request.status != "pending":
         raise HTTPException(status_code=409, detail="Only pending requests can be reviewed")
-    if payload.status == "Approved":
+    if payload.status == "approved":
         shift = db.get(Shift, request.shift_id)
         if shift.employee_profile_id is not None:
             raise HTTPException(status_code=409, detail="This open shift has already been assigned")
@@ -1105,7 +1151,7 @@ def get_employee_shift_trades(
             ShiftTradeRequest.accepted_by_employee_profile_id == employee.id,
         )
     ).all()
-    position_ids = [position.id for position in employee.positions if position.active]
+    position_ids = _trade_board_position_ids(db, employee)
     board_requests = []
     if position_ids:
         board_requests = (
@@ -1190,7 +1236,7 @@ def get_shift_trade_swap_options(
     requester = db.get(EmployeeProfile, request.requester_employee_profile_id)
     if not employee.active or not requester.active:
         return []
-    if not any(position.id == shift.position_id and position.active for position in employee.positions):
+    if not _can_trade_with_position(employee, shift.position):
         return []
 
     candidates = db.query(Shift).filter(
@@ -1213,9 +1259,21 @@ def get_shift_trade_swap_options(
     for candidate in candidates:
         if candidate.id in blocked_shift_ids:
             continue
-        if _shift_trade_assignment_issue(db, employee, shift, excluded | {candidate.id}):
+        if _shift_trade_assignment_issue(
+            db,
+            employee,
+            shift,
+            excluded | {candidate.id},
+            allow_cross_position_trade=True,
+        ):
             continue
-        if _shift_trade_assignment_issue(db, requester, candidate, excluded | {candidate.id}):
+        if _shift_trade_assignment_issue(
+            db,
+            requester,
+            candidate,
+            excluded | {candidate.id},
+            allow_cross_position_trade=True,
+        ):
             continue
         options.append(
             TradeShiftOption(
@@ -1262,7 +1320,13 @@ def respond_to_shift_trade(
         if request.kind == "offer":
             if payload.trade_shift_id is not None:
                 raise HTTPException(status_code=400, detail="A shift offer does not need a swap shift")
-            issue = _shift_trade_assignment_issue(db, employee, shift, {shift.id})
+            issue = _shift_trade_assignment_issue(
+                db,
+                employee,
+                shift,
+                {shift.id},
+                allow_cross_position_trade=True,
+            )
             if issue:
                 raise HTTPException(status_code=409, detail=issue)
         else:
@@ -1287,9 +1351,17 @@ def respond_to_shift_trade(
             if conflicting_request is not None:
                 raise HTTPException(status_code=409, detail="Your selected shift already has a pending trade")
             issue = _shift_trade_assignment_issue(
-                db, employee, shift, {shift.id, trade_shift.id}
+                db,
+                employee,
+                shift,
+                {shift.id, trade_shift.id},
+                allow_cross_position_trade=True,
             ) or _shift_trade_assignment_issue(
-                db, requester, trade_shift, {shift.id, trade_shift.id}
+                db,
+                requester,
+                trade_shift,
+                {shift.id, trade_shift.id},
+                allow_cross_position_trade=True,
             )
             if issue:
                 raise HTTPException(status_code=409, detail=issue)
@@ -1342,7 +1414,7 @@ def review_shift_trade(
         raise HTTPException(status_code=404, detail="Shift-trade request not found")
     if request.status != "pending_manager":
         raise HTTPException(status_code=409, detail="Only accepted requests can be reviewed")
-    if payload.status == "Approved":
+    if payload.status == "approved":
         shift = db.get(Shift, request.shift_id)
         _ensure_published_future_shift(shift, db)
         requester = db.get(EmployeeProfile, request.requester_employee_profile_id)
@@ -1352,7 +1424,13 @@ def review_shift_trade(
         if not requester.active or not accepted_by.active:
             raise HTTPException(status_code=409, detail="Both employees must still be active")
         if request.kind == "offer":
-            issue = _shift_trade_assignment_issue(db, accepted_by, shift, {shift.id})
+            issue = _shift_trade_assignment_issue(
+                db,
+                accepted_by,
+                shift,
+                {shift.id},
+                allow_cross_position_trade=True,
+            )
             if issue:
                 raise HTTPException(status_code=409, detail=issue)
             shift.employee = accepted_by
@@ -1378,17 +1456,25 @@ def review_shift_trade(
                 raise HTTPException(status_code=409, detail="A swap shift has another pending trade request")
             excluded = {shift.id, trade_shift.id}
             issue = _shift_trade_assignment_issue(
-                db, accepted_by, shift, excluded
+                db,
+                accepted_by,
+                shift,
+                excluded,
+                allow_cross_position_trade=True,
             ) or _shift_trade_assignment_issue(
-                db, requester, trade_shift, excluded
+                db,
+                requester,
+                trade_shift,
+                excluded,
+                allow_cross_position_trade=True,
             )
             if issue:
                 raise HTTPException(status_code=409, detail=issue)
             shift.employee = accepted_by
             trade_shift.employee = requester
-        request.status = "Approved"
+        request.status = "approved"
     else:
-        request.status = "Denied"
+        request.status = "denied"
     request.reviewed_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(request)
@@ -1438,7 +1524,7 @@ def create_time_off(
         )
     existing = db.query(TimeOffRequest).filter(
         TimeOffRequest.employee_profile_id == employee.id,
-        TimeOffRequest.status.in_(["pending", "Approved"]),
+        TimeOffRequest.status.in_(["pending", "approved"]),
         TimeOffRequest.start_date <= payload.end_date,
         TimeOffRequest.end_date >= payload.start_date,
     ).first()
@@ -1468,7 +1554,7 @@ def review_time_off(
         raise HTTPException(status_code=404, detail="Time-off request not found")
     if request.status != "pending":
         raise HTTPException(status_code=409, detail="Only pending requests can be reviewed")
-    if payload.status == "Approved":
+    if payload.status == "approved":
         range_start = datetime.combine(request.start_date, time.min)
         range_end = datetime.combine(request.end_date + timedelta(days=1), time.min)
         scheduled_shift = db.query(Shift).filter(

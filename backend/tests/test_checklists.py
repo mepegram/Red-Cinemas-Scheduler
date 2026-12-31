@@ -1,117 +1,132 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from app.main import seed_database
-from app.models import ChecklistCompletion, Position
+from app.models import (
+    ChecklistCompletion,
+    Position,
+    Schedule,
+    ScheduleStatus,
+    Shift,
+)
 
 
-def test_employee_can_load_and_update_only_assigned_checklist(client, db):
-    seed_database(db)
-    manager_login = client.post(
+# 2026-12-30 is open 1:00 PM to 8:30 PM in the seeded sample week.
+SERVICE_DATE = "2026-12-30"
+
+
+def _login(client, username, password):
+    response = client.post(
         "/api/auth/login",
-        json={"username": "manager", "password": "Manager123!"},
+        json={"username": username, "password": password},
     )
-    manager_headers = {
-        "Authorization": f"Bearer {manager_login.json()['access_token']}"
-    }
-    usher = db.query(Position).filter(Position.name == "Ushers").one()
-    employee_response = client.post(
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def _create_profile(client, headers, first_name, position):
+    return client.post(
         "/api/employees",
-        headers=manager_headers,
+        headers=headers,
         json={
-            "first_name": "Taylor",
+            "first_name": first_name,
             "last_name": "Morgan",
-            "position_ids": [usher.id],
+            "position_ids": [position.id],
         },
-    )
-    employee_id = employee_response.json()["id"]
-    invitation = client.post(
-        f"/api/employees/{employee_id}/invitations",
-        headers=manager_headers,
-    ).json()
-    employee_login = client.post(
-        "/api/auth/register",
-        json={
-            "invitation_code": invitation["code"],
-            "username": "taylor",
-            "password": "Employee123!",
-        },
-    )
-    employee_headers = {
-        "Authorization": f"Bearer {employee_login.json()['access_token']}"
-    }
+    ).json()["id"]
 
-    response = client.get(
-        "/api/checklists?service_date=2026-12-30",
-        headers=employee_headers,
-    )
 
-    assert response.status_code == 200
-    checklists = response.json()["checklists"]
-    assert {(item["position_key"], item["checklist_type"]) for item in checklists} == {
-        ("ushers", "opening"),
-        ("ushers", "closing"),
-    }
-    lobby_task = next(
-        task
-        for task in checklists[0]["tasks"]
-        if task["key"] == "lobby-rounds"
+def test_manager_checklist_follows_scheduled_shift(client, db):
+    seed_database(db)
+    headers = _login(client, "manager", "Manager123!")
+    position = db.query(Position).filter(Position.name == "Manager").one()
+    profile_id = _create_profile(client, headers, "Taylor", position)
+    client.post(
+        "/api/auth/me/manager-profile",
+        headers=headers,
+        json={"employee_profile_id": profile_id},
     )
-    assert lobby_task["repeat_minutes"] == 20
-    assert lobby_task["completed"] is False
+    url = f"/api/checklists?service_date={SERVICE_DATE}"
 
-    complete_response = client.put(
+    assert client.get(url, headers=headers).json()["shift_types"] == []
+
+    schedule = Schedule(week_start=date(2026, 12, 27), status=ScheduleStatus.PUBLISHED)
+    db.add(schedule)
+    db.flush()
+    shift = Shift(
+        schedule_id=schedule.id,
+        employee_profile_id=profile_id,
+        position_id=position.id,
+        starts_at=datetime(2026, 12, 30, 12, 30),
+        ends_at=datetime(2026, 12, 30, 17, 0),
+    )
+    db.add(shift)
+    db.commit()
+
+    for start, end, expected in (
+        ((12, 30), (17, 0), ["opening"]),
+        ((16, 0), (21, 0), ["closing"]),
+        ((12, 30), (21, 0), ["opening", "closing"]),
+        ((15, 0), (17, 0), ["opening"]),
+    ):
+        shift.starts_at = datetime(2026, 12, 30, *start)
+        shift.ends_at = datetime(2026, 12, 30, *end)
+        db.commit()
+        assert client.get(url, headers=headers).json()["shift_types"] == expected
+
+    response = client.put(
         "/api/checklists/ushers/opening/lobby-rounds",
-        headers=employee_headers,
-        json={"service_date": "2026-12-30", "completed": True},
+        headers=headers,
+        json={"service_date": SERVICE_DATE, "completed": True},
     )
-    assert complete_response.status_code == 200
-    assert complete_response.json()["completed_at"] is not None
+    assert response.status_code == 200
 
-    team_response = client.get(
-        "/api/checklists/team?service_date=2026-12-30",
-        headers=manager_headers,
-    )
-    assert team_response.status_code == 200
-    team_checklist = next(
-        item
-        for item in team_response.json()["checklists"]
-        if item["employee_profile_id"] == employee_id
-        and item["position_key"] == "ushers"
-        and item["checklist_type"] == "opening"
-    )
-    team_task = next(
-        task for task in team_checklist["tasks"] if task["key"] == "lobby-rounds"
-    )
-    assert team_checklist["employee_name"] == "Taylor Morgan"
-    assert team_task["completed"] is True
-    assert team_task["completed_at"] == complete_response.json()["completed_at"]
-    assert client.get(
-        "/api/checklists/team?service_date=2026-12-30",
-        headers=employee_headers,
-    ).status_code == 403
-
-    updated = client.get(
-        "/api/checklists?service_date=2026-12-30",
-        headers=employee_headers,
-    ).json()["checklists"][0]
-    assert next(task for task in updated["tasks"] if task["key"] == "lobby-rounds")[
-        "completed"
-    ] is True
+    team = client.get(
+        f"/api/checklists/team?service_date={SERVICE_DATE}",
+        headers=headers,
+    ).json()["checklists"]
+    assert {(item["position_key"], item["checklist_type"]) for item in team} == {
+        ("concessions", "opening"),
+        ("ushers", "opening"),
+    }
+    usher_list = next(item for item in team if item["position_key"] == "ushers")
+    task = next(task for task in usher_list["tasks"] if task["key"] == "lobby-rounds")
+    assert task["completed_at"] == response.json()["completed_at"]
 
     completion = db.query(ChecklistCompletion).one()
     completion.completed_at = datetime.now(timezone.utc) - timedelta(minutes=21)
     db.commit()
-    due_again = client.get(
-        "/api/checklists?service_date=2026-12-30",
-        headers=employee_headers,
-    ).json()["checklists"][0]
-    assert next(task for task in due_again["tasks"] if task["key"] == "lobby-rounds")[
-        "completed"
-    ] is False
-
-    forbidden = client.put(
-        "/api/checklists/concessions/opening/overhead-lights",
-        headers=employee_headers,
-        json={"service_date": "2026-12-30", "completed": True},
+    lists = client.get(url, headers=headers).json()["checklists"]
+    usher_list = next(
+        item
+        for item in lists
+        if item["position_key"] == "ushers" and item["checklist_type"] == "opening"
     )
-    assert forbidden.status_code == 403
+    task = next(task for task in usher_list["tasks"] if task["key"] == "lobby-rounds")
+    assert task["completed"] is False
+
+
+def test_staff_cannot_use_checklists(client, db):
+    seed_database(db)
+    headers = _login(client, "manager", "Manager123!")
+    usher = db.query(Position).filter(Position.name == "Ushers").one()
+    profile_id = _create_profile(client, headers, "Sam", usher)
+    invitation = client.post(
+        f"/api/employees/{profile_id}/invitations",
+        headers=headers,
+    ).json()
+    registered = client.post(
+        "/api/auth/register",
+        json={
+            "invitation_code": invitation["code"],
+            "username": "sam",
+            "password": "Employee123!",
+        },
+    ).json()
+    staff = {"Authorization": f"Bearer {registered['access_token']}"}
+
+    assert client.get("/api/checklists", headers=staff).status_code == 403
+    assert client.get("/api/checklists/team", headers=staff).status_code == 403
+    assert client.put(
+        "/api/checklists/ushers/opening/lobby-rounds",
+        headers=staff,
+        json={"service_date": SERVICE_DATE, "completed": True},
+    ).status_code == 403

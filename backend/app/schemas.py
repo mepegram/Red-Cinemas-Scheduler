@@ -48,6 +48,7 @@ class EmployeeChecklistOut(BaseModel):
 
 class EmployeeChecklistsOut(BaseModel):
     service_date: date
+    shift_types: list[Literal["opening", "closing"]]
     checklists: list[EmployeeChecklistOut]
 
 
