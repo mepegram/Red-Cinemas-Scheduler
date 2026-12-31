@@ -174,6 +174,22 @@ function addDays(value: string, days: number): string {
   return dateString(date);
 }
 
+export function copyShiftToDay(
+  shift: Pick<Shift, "employee_profile_id" | "position_id" | "starts_at" | "ends_at">,
+  targetDay: string,
+) {
+  const sourceDay = shift.starts_at.slice(0, 10);
+  const dayOffset = Math.round(
+    (dateFromString(targetDay).getTime() - dateFromString(sourceDay).getTime()) / 86400000,
+  );
+  return {
+    employee_profile_id: shift.employee_profile_id,
+    position_id: shift.position_id,
+    starts_at: `${targetDay}T${shift.starts_at.slice(11)}`,
+    ends_at: `${addDays(shift.ends_at.slice(0, 10), dayOffset)}T${shift.ends_at.slice(11)}`,
+  };
+}
+
 function localDateTimeInput(value: string): string {
   const date = new Date(value);
   return `${dateString(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -530,6 +546,7 @@ export function ManagerScheduling() {
   const [notice, setNotice] = useState("");
   const [editingShift, setEditingShift] = useState<Shift | null>(null);
   const [addingShift, setAddingShift] = useState(false);
+  const [copyingShift, setCopyingShift] = useState<Shift | null>(null);
   const [busy, setBusy] = useState(false);
   const [copyBusy, setCopyBusy] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
@@ -574,15 +591,15 @@ export function ManagerScheduling() {
     position_id: number;
     starts_at: string;
     ends_at: string;
-  }, shiftToUpdate: Shift | null = editingShift, successNotice?: string) {
-    if (!schedule) return;
+  }, shiftToUpdate: Shift | null = editingShift, successNotice?: string, targetSchedule = schedule) {
+    if (!targetSchedule) return;
     setError("");
     setNotice("");
     setBusy(true);
     const isEditing = shiftToUpdate !== null;
     const path = isEditing
-      ? `/api/schedules/${schedule.id}/shifts/${shiftToUpdate.id}`
-      : `/api/schedules/${schedule.id}/shifts`;
+      ? `/api/schedules/${targetSchedule.id}/shifts/${shiftToUpdate.id}`
+      : `/api/schedules/${targetSchedule.id}/shifts`;
     const method = isEditing ? "PUT" : "POST";
     try {
       let result: Shift;
@@ -600,17 +617,42 @@ export function ManagerScheduling() {
         });
       }
       setSchedule((current) => {
-        if (!current) return current;
+        const target = current?.id === targetSchedule.id ? current : targetSchedule;
         const shifts = isEditing
-          ? current.shifts.map((shift) => shift.id === result.id ? result : shift)
-          : [...current.shifts, result];
-        return { ...current, shifts: shifts.sort((a, b) => a.starts_at.localeCompare(b.starts_at)) };
+          ? target.shifts.map((shift) => shift.id === result.id ? result : shift)
+          : [...target.shifts, result];
+        return { ...target, shifts: shifts.sort((a, b) => a.starts_at.localeCompare(b.starts_at)) };
       });
       setEditingShift(null);
       setAddingShift(false);
+      setCopyingShift(null);
+      if (targetSchedule.week_start !== weekStart) setWeekStart(targetSchedule.week_start);
       setNotice(successNotice || (isEditing ? "Shift updated." : "Shift added."));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not save the shift.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyShift(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!copyingShift || !schedule) return;
+    const targetDay = String(new FormData(event.currentTarget).get("copy_date"));
+    const targetWeek = sundayOf(dateFromString(targetDay));
+    setError("");
+    setBusy(true);
+    try {
+      const target = targetWeek === schedule.week_start
+        ? schedule
+        : await apiRequest<Schedule>(`/api/schedules?week_start=${targetWeek}`);
+      if (target.status !== "DRAFT") {
+        setError("Unpublish the destination schedule before copying a shift to it.");
+        return;
+      }
+      await saveShift(copyShiftToDay(copyingShift, targetDay), null, "Shift copied.", target);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not load the destination schedule.");
     } finally {
       setBusy(false);
     }
@@ -785,12 +827,11 @@ export function ManagerScheduling() {
           </>
         )}
         {shift.availability_warning && <p className="mt-1 font-bold">Outside availability</p>}
-        {schedule?.status === "DRAFT" && (
-          <div className="mt-2 flex gap-2 border-t border-current/15 pt-2">
-            <button aria-label={`Edit ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => { setAddingShift(false); setEditingShift(shift); }} className={`${showEmployeeName ? "min-h-11" : "min-h-9"} rounded px-2 font-semibold hover:bg-white/50 hover:underline`}>Edit</button>
-            <button aria-label={`Remove ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => void removeShift(shift)} className={`${showEmployeeName ? "min-h-11" : "min-h-9"} rounded px-2 font-semibold opacity-75 hover:bg-white/50 hover:opacity-100 hover:underline`}>Remove</button>
-          </div>
-        )}
+        <div className="mt-2 flex flex-wrap gap-1 border-t border-current/15 pt-2">
+          {schedule?.status === "DRAFT" && <button aria-label={`Edit ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => { setAddingShift(false); setEditingShift(shift); }} className={`${showEmployeeName ? "min-h-11" : "min-h-9"} rounded px-2 font-semibold hover:bg-white/50 hover:underline`}>Edit</button>}
+          <button aria-label={`Copy ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => { setError(""); setCopyingShift(shift); }} className={`${showEmployeeName ? "min-h-11" : "min-h-9"} rounded px-2 font-semibold hover:bg-white/50 hover:underline`}>Copy</button>
+          {schedule?.status === "DRAFT" && <button aria-label={`Remove ${shift.employee_name} ${displayPositionName(shift.position_name)} shift`} onClick={() => void removeShift(shift)} className={`${showEmployeeName ? "min-h-11" : "min-h-9"} rounded px-2 font-semibold opacity-75 hover:bg-white/50 hover:opacity-100 hover:underline`}>Remove</button>}
+        </div>
       </article>
     );
   }
@@ -1114,6 +1155,26 @@ export function ManagerScheduling() {
           onSave={saveShift}
           onCancel={() => { setAddingShift(false); setEditingShift(null); }}
         />
+      )}
+      {copyingShift && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-neutral-950/50 p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="copy-shift-heading" className="my-auto w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <h2 id="copy-shift-heading" className="text-xl font-bold">Copy shift</h2>
+            <p className="mt-1 text-sm text-neutral-500">
+              Copy {copyingShift.employee_name || "this open shift"} ({displayPositionName(copyingShift.position_name)}, {displayRosterTime(copyingShift.starts_at)}–{displayRosterTime(copyingShift.ends_at)}) to another day.
+            </p>
+            <form onSubmit={copyShift} className="mt-5 space-y-4">
+              <label className="block text-sm font-semibold">Destination day
+                <input name="copy_date" type="date" required defaultValue={addDays(copyingShift.starts_at.slice(0, 10), 1)} className="mt-1.5 w-full rounded-lg border border-neutral-300 px-3 py-2.5 font-normal" />
+              </label>
+              {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+              <div className="flex justify-end gap-3 border-t border-neutral-100 pt-4">
+                <button type="button" disabled={busy} onClick={() => { setCopyingShift(null); setError(""); }} className="min-h-11 rounded-lg px-4 py-2.5 text-sm font-semibold text-neutral-600 hover:bg-neutral-100">Cancel</button>
+                <button disabled={busy} className="min-h-11 rounded-lg bg-redcinema-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-redcinema-700 disabled:opacity-60">{busy ? "Copying..." : "Copy shift"}</button>
+              </div>
+            </form>
+          </section>
+        </div>
       )}
       {showHoursEditor && (
         <OperatingHoursWeekEditor

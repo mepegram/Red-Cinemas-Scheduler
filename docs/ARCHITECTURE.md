@@ -30,6 +30,7 @@ SQLAlchemy models are shared by local SQLite and production PostgreSQL. `DATABAS
 - Local development defaults to `backend/red_cinemas.db` and keeps its existing auto-create/seed behavior.
 - Production requires PostgreSQL, a unique JWT secret, exact HTTPS CORS origins, and disabled demo seeding. Vercel deployments do not create tables or seed demo accounts in the application lifespan.
 - Alembic migrations run explicitly with `DATABASE_URL_UNPOOLED` when set, so Neon schema changes use the direct connection rather than a pooled application connection.
+- The regular-hours data migration updates recurring hours but preserves date-specific overrides. It must be run explicitly for existing databases; its downgrade cannot recover overwritten custom hours.
 - The initial migration creates the current model schema. Its downgrade intentionally refuses to drop tables; database teardown requires a separate, reviewed plan.
 - `scripts/copy_sqlite_to_postgres.py` validates the model schema, requires an empty migrated target, copies rows in dependency order within a transaction, advances PostgreSQL sequences, and leaves the SQLite source untouched.
 - The FastAPI Vercel project uses `backend` as its root and `app.main:app` as its entrypoint. The Vite project uses `frontend` as its root and points `VITE_API_URL` at the backend deployment.

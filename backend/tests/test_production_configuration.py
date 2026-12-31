@@ -1,7 +1,10 @@
 import asyncio
-from datetime import date, datetime
+import importlib
+from datetime import date, datetime, time
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from pydantic import ValidationError
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -17,6 +20,7 @@ from app.db import (
 from app.models import (
     EmployeeProfile,
     OperatingHours,
+    OperatingHoursOverride,
     Position,
     Schedule,
     ScheduleStatus,
@@ -26,6 +30,55 @@ from app.models import (
 )
 from app.security import verify_password
 from scripts.copy_sqlite_to_postgres import copy_data
+
+
+def test_regular_hours_defaults_and_data_migration_preserve_special_dates(db: Session):
+    from app.main import seed_reference_data
+
+    seed_reference_data(db)
+    db.flush()
+    expected = [
+        (0, time(11), time(22)),
+        (1, time(13), time(21)),
+        (2, time(13), time(21)),
+        (3, time(13), time(21)),
+        (4, time(13), time(21)),
+        (5, time(11), time(23)),
+        (6, time(11), time(23)),
+    ]
+    rules = db.query(OperatingHours).order_by(OperatingHours.weekday).all()
+    assert [(rule.weekday, rule.opens_at, rule.closes_at) for rule in rules] == expected
+
+    rules[0].is_closed = True
+    rules[0].opens_at = None
+    rules[0].closes_at = None
+    db.delete(rules[5])
+    db.add(OperatingHoursOverride(
+        service_date=date(2027, 1, 1),
+        is_closed=False,
+        opens_at=time(12),
+        closes_at=time(20),
+    ))
+    db.flush()
+
+    migration = importlib.import_module(
+        "migrations.versions.ce462b74d8a1_update_regular_operating_hours"
+    )
+    with Operations.context(MigrationContext.configure(db.connection())):
+        migration.upgrade()
+    db.expire_all()
+
+    rules = db.query(OperatingHours).order_by(OperatingHours.weekday).all()
+    assert [(rule.weekday, rule.opens_at, rule.closes_at) for rule in rules] == expected
+    assert all(not rule.is_closed for rule in rules)
+    override = db.query(OperatingHoursOverride).one()
+    assert (override.opens_at, override.closes_at) == (time(12), time(20))
+
+    rules[0].closes_at = time(19)
+    db.flush()
+    seed_reference_data(db)
+    db.flush()
+    assert rules[0].closes_at == time(19)
 
 
 def test_production_settings_require_postgres_and_secure_secrets():

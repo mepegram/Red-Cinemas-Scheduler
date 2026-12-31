@@ -27,13 +27,13 @@ from app.security import hash_password
 
 INITIAL_POSITIONS = ["Concessions", "Ushers", "Manager"]
 DEFAULT_OPERATING_HOURS = [
-    (0, time(11), time(21)),
-    (1, time(13), time(20, 30)),
-    (2, time(13), time(20, 30)),
-    (3, time(13), time(20, 30)),
-    (4, time(13), time(20, 30)),
-    (5, time(13), time(20, 30)),
-    (6, time(11), time(21)),
+    (0, time(11), time(22)),
+    (1, time(13), time(21)),
+    (2, time(13), time(21)),
+    (3, time(13), time(21)),
+    (4, time(13), time(21)),
+    (5, time(11), time(23)),
+    (6, time(11), time(23)),
 ]
 INITIAL_WEEK_HOURS = [
     (date(2026, 12, 27), time(11), time(21)),
