@@ -21,7 +21,7 @@ from app.models import (
     User,
     UserRole,
 )
-from app.routers import auth, blackout_dates, checklists, employees, schedules
+from app.routers import auth, blackout_dates, checklists, employees, messages, schedules
 from app.security import hash_password
 
 
@@ -149,6 +149,7 @@ app.include_router(auth.router)
 app.include_router(blackout_dates.router)
 app.include_router(employees.router)
 app.include_router(checklists.router)
+app.include_router(messages.router)
 app.include_router(schedules.router)
 
 

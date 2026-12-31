@@ -13,9 +13,10 @@ import {
   ManagerTimeOffRequests,
 } from "./Scheduling";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
+import { TeamMessages } from "./TeamMessages";
 
 type Role = "MANAGER" | "EMPLOYEE";
-type ManagerSection = "schedule" | "my-shifts" | "availability" | "employees" | "checklists" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays";
+type ManagerSection = "schedule" | "my-shifts" | "availability" | "employees" | "checklists" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays" | "messages";
 
 const MANAGER_NAVIGATION = [
   { value: "schedule", label: "Schedule" },
@@ -27,6 +28,7 @@ const MANAGER_NAVIGATION = [
   { value: "open-shifts", label: "Open shifts" },
   { value: "shift-trades", label: "Shift trades" },
   { value: "time-off", label: "Time off" },
+  { value: "messages", label: "Team messages" },
 ] as const;
 
 type Session = {
@@ -372,6 +374,7 @@ function ManagerDashboard({ user }: { user: User }) {
             : section === "hours-holidays" ? <ManagerCalendarSettings />
             : section === "open-shifts" ? <ManagerOpenShiftRequests />
             : section === "shift-trades" ? <ManagerShiftTradeRequests />
+            : section === "messages" ? <TeamMessages isManager />
               : <>
         <div className="mb-8">
           <p className="text-sm font-semibold uppercase tracking-wider text-redcinema-600">Team</p>

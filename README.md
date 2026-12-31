@@ -11,7 +11,9 @@ Red Cinemas is a full-stack employee scheduling and workforce management applica
 - Authentication: JWT bearer tokens and Argon2 password hashing
 - Schema migrations: Alembic
 
-The current app includes manager-created employee profiles and positions, weekly draft/published schedules, shift assignment and copy-to-next-week, availability, open shifts, shift trades, time-off requests, holidays and operating hours, and phone-friendly employee week/month calendars. The gross-pay estimate is local to the employee's browser.
+The current app includes manager-created employee profiles and positions, weekly draft/published schedules, shift assignment and copy-to-next-week, availability, open shifts, shift trades, time-off requests, holidays and operating hours, team chat, manager announcements, and phone-friendly employee week/month calendars. The gross-pay estimate is local to the employee's browser.
+
+Team chat and announcements are visible to all signed-in team members. Everyone can post in chat; only managers can post announcements. The messages page refreshes while open, but does not send notifications. Managers must confirm an availability override before saving or copying a conflicting shift.
 
 Reusable shift templates, multiple employees assigned to a single shift, staffing-demand rules and generation, break planning, notifications, audit logs, exports, and labor-cost/coverage dashboards are **not implemented yet**. They remain on the prioritized roadmap in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); this repository does not claim those features are production-ready.
 

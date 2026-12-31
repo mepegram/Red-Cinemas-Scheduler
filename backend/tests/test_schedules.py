@@ -2,6 +2,7 @@ from datetime import date, datetime, time, timedelta
 
 from app.main import seed_database
 from app.models import (
+    AvailabilityRule,
     EmployeeProfile,
     Position,
     Schedule,
@@ -365,10 +366,21 @@ def test_employees_can_offer_and_swap_published_shifts_with_manager_approval(cli
     )
     assert accepted_offer.status_code == 200
     assert accepted_offer.json()["status"] == "pending_manager"
-    approved_offer = client.patch(
+    availability = [{"weekday": day, "available": False} for day in range(7)]
+    assert client.put("/api/me/availability", headers=taylor_headers, json={"rules": availability}).status_code == 200
+    warning = client.patch(
         f"/api/shift-trades/{offered.json()['id']}",
         headers=manager_headers,
         json={"status": "approved"},
+    )
+    assert warning.status_code == 409
+    assert warning.json()["detail"]["code"] == "availability_warning"
+    db.refresh(offer_shift)
+    assert offer_shift.employee_profile_id == sam.id
+    approved_offer = client.patch(
+        f"/api/shift-trades/{offered.json()['id']}",
+        headers=manager_headers,
+        json={"status": "approved", "override_availability": True},
     )
     assert approved_offer.status_code == 200
     db.refresh(offer_shift)
@@ -392,10 +404,21 @@ def test_employees_can_offer_and_swap_published_shifts_with_manager_approval(cli
     )
     assert accepted_swap.status_code == 200
     assert accepted_swap.json()["status"] == "pending_manager"
-    approved_swap = client.patch(
+    swap_warning = client.patch(
         f"/api/shift-trades/{swap.json()['id']}",
         headers=manager_headers,
         json={"status": "approved"},
+    )
+    assert swap_warning.status_code == 409
+    assert swap_warning.json()["detail"]["code"] == "availability_warning"
+    db.refresh(sam_swap_shift)
+    db.refresh(taylor_swap_shift)
+    assert sam_swap_shift.employee_profile_id == sam.id
+    assert taylor_swap_shift.employee_profile_id == taylor.id
+    approved_swap = client.patch(
+        f"/api/shift-trades/{swap.json()['id']}",
+        headers=manager_headers,
+        json={"status": "approved", "override_availability": True},
     )
     assert approved_swap.status_code == 200
     db.refresh(sam_swap_shift)
@@ -497,10 +520,21 @@ def test_manager_posts_open_shift_for_qualified_employees_to_request(client, db)
     assert taylor_request.status_code == 201
     pending = client.get("/api/open-shift-requests", headers=manager_headers)
     assert len(pending.json()) == 2
-    approved = client.patch(
+    availability = [{"weekday": day, "available": False} for day in range(7)]
+    assert client.put("/api/me/availability", headers=sam_headers, json={"rules": availability}).status_code == 200
+    warning = client.patch(
         f"/api/open-shift-requests/{sam_request.json()['id']}",
         headers=manager_headers,
         json={"status": "approved"},
+    )
+    assert warning.status_code == 409
+    assert warning.json()["detail"]["code"] == "availability_warning"
+    db.refresh(db.get(Shift, shift_id))
+    assert db.get(Shift, shift_id).employee_profile_id is None
+    approved = client.patch(
+        f"/api/open-shift-requests/{sam_request.json()['id']}",
+        headers=manager_headers,
+        json={"status": "approved", "override_availability": True},
     )
     assert approved.status_code == 200
     assert approved.json()["status"] == "approved"
@@ -664,6 +698,31 @@ def test_copy_converts_inactive_staff_shifts_to_open_shifts(client, db):
         "2026-01-11T10:00", "2026-01-11T12:00", "2026-01-11T14:00",
     ]
     assert client.get("/api/schedules?week_start=2026-01-04", headers=headers).json()["shifts"][0]["employee_profile_id"] == former.id
+
+
+def test_copy_requires_explicit_override_for_unavailable_employees(client, db):
+    seed_database(db)
+    position = db.query(Position).filter(Position.name == "Concessions").one()
+    employee = EmployeeProfile(first_name="Sam", last_name="Rivera", positions=[position])
+    db.add(employee)
+    db.flush()
+    source = Schedule(week_start=date(2026, 1, 4))
+    db.add(source)
+    db.add(Shift(schedule=source, employee=employee, position=position,
+                 starts_at=datetime(2026, 1, 4, 10), ends_at=datetime(2026, 1, 4, 12)))
+    db.add_all([AvailabilityRule(employee=employee, weekday=day, available=False) for day in range(7)])
+    db.commit()
+    login = client.post("/api/auth/login", json={"username": "manager", "password": "Manager123!"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    warning = client.post(f"/api/schedules/{source.id}/copy-next-week", headers=headers)
+    assert warning.status_code == 409
+    assert warning.json()["detail"]["code"] == "availability_warning"
+    assert "Sam Rivera" in warning.json()["detail"]["message"]
+    assert client.get("/api/schedules?week_start=2026-01-11", headers=headers).json()["shifts"] == []
+    copied = client.post(f"/api/schedules/{source.id}/copy-next-week?override_availability=true", headers=headers)
+    assert copied.status_code == 200
+    assert copied.json()["shifts"][0]["availability_warning"] is True
 
 
 def test_copy_refuses_inactive_manager_shift_without_partial_copy(client, db):

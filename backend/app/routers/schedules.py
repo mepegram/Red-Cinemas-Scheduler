@@ -153,6 +153,28 @@ def _availability_warning(
     return True
 
 
+def _require_availability_override(
+    assignments: list[tuple[EmployeeProfile, Shift]], override: bool
+) -> None:
+    unavailable = [
+        f"{_employee_name(employee)} on {shift.starts_at.date().isoformat()}"
+        for employee, shift in assignments
+        if _availability_warning(employee, shift.starts_at, shift.ends_at)
+    ]
+    if unavailable and not override:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "availability_warning",
+                "message": (
+                    "These shifts are outside employee availability:\n"
+                    + "\n".join(unavailable)
+                    + "\n\nAre you sure you want to schedule them? Select OK to override or Cancel to go back."
+                ),
+            },
+        )
+
+
 def _shift_out(shift: Shift) -> ShiftOut:
     employee = shift.employee
     return ShiftOut(
@@ -248,7 +270,7 @@ def _validate_shift(
             status_code=409,
             detail={
                 "code": "availability_warning",
-                "message": "This shift is outside the employee's availability. Confirm to schedule anyway.",
+                "message": f"{_employee_name(employee)} is not available during this shift. Are you sure you want to schedule them? Select OK to override or Cancel to go back.",
             },
         )
     return employee, warning
@@ -679,6 +701,7 @@ def get_schedules_in_range(
 @router.post("/schedules/{schedule_id}/copy-next-week", response_model=ScheduleOut)
 def copy_schedule_to_next_week(
     schedule_id: int,
+    override_availability: bool = False,
     db: Session = Depends(get_db),
     _: User = Depends(require_manager),
 ):
@@ -702,6 +725,7 @@ def copy_schedule_to_next_week(
 
     try:
         db.flush()
+        unavailable_shifts: list[str] = []
         for source_shift in source_shifts:
             employee_id = source_shift.employee_profile_id
             if source_shift.employee is not None and not source_shift.employee.active:
@@ -721,7 +745,9 @@ def copy_schedule_to_next_week(
                 ends_at=source_shift.ends_at + timedelta(days=7),
                 override_availability=True,
             )
-            employee, _ = _validate_shift(db, target, payload)
+            employee, warning = _validate_shift(db, target, payload)
+            if warning and employee is not None:
+                unavailable_shifts.append(f"{_employee_name(employee)} on {payload.starts_at.date().isoformat()}")
             db.add(Shift(
                 schedule=target,
                 employee=employee,
@@ -730,6 +756,18 @@ def copy_schedule_to_next_week(
                 ends_at=payload.ends_at,
             ))
             db.flush()
+        if unavailable_shifts and not override_availability:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "availability_warning",
+                    "message": (
+                        "These shifts are outside employee availability:\n"
+                        + "\n".join(unavailable_shifts)
+                        + "\n\nAre you sure you want to copy them? Select OK to override or Cancel to go back."
+                    ),
+                },
+            )
         db.commit()
     except HTTPException:
         db.rollback()
@@ -987,6 +1025,7 @@ def review_open_shift_request(
         issue = _shift_trade_assignment_issue(db, employee, shift, set())
         if issue:
             raise HTTPException(status_code=409, detail=issue)
+        _require_availability_override([(employee, shift)], payload.override_availability)
         shift.employee = employee
         other_requests = db.query(OpenShiftRequest).filter(
             OpenShiftRequest.shift_id == shift.id,
@@ -1444,6 +1483,7 @@ def review_shift_trade(
             )
             if issue:
                 raise HTTPException(status_code=409, detail=issue)
+            _require_availability_override([(accepted_by, shift)], payload.override_availability)
             shift.employee = accepted_by
         else:
             trade_shift = db.get(Shift, request.trade_shift_id)
@@ -1481,6 +1521,9 @@ def review_shift_trade(
             )
             if issue:
                 raise HTTPException(status_code=409, detail=issue)
+            _require_availability_override(
+                [(accepted_by, shift), (requester, trade_shift)], payload.override_availability
+            )
             shift.employee = accepted_by
             trade_shift.employee = requester
         request.status = "approved"

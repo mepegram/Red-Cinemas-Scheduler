@@ -98,6 +98,17 @@ class User(Base):
     employee_profile: Mapped[Optional[EmployeeProfile]] = relationship(back_populates="user")
 
 
+class TeamMessage(Base):
+    __tablename__ = "team_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel: Mapped[str] = mapped_column(String(20), index=True)
+    author_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    content: Mapped[str] = mapped_column(String(2000))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    author: Mapped[User] = relationship()
+
+
 class EmployeeInvitation(Base):
     __tablename__ = "employee_invitations"
 

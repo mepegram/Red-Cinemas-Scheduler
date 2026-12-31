@@ -2,6 +2,7 @@ import { DragEvent, FormEvent, Fragment, useEffect, useState } from "react";
 import { ApiRequestError, apiRequest } from "./lib/api";
 import { displayPositionName, formatStatusLabel } from "./lib/presentation";
 import { WorkspaceSidebar } from "./WorkspaceSidebar";
+import { TeamMessages } from "./TeamMessages";
 
 type Position = { id: number; name: string; active: boolean };
 type Employee = {
@@ -116,6 +117,20 @@ type BlackoutDate = {
   blackout_date: string;
   name: string;
 };
+
+async function reviewWithAvailability<T>(path: string, status: "approved" | "denied"): Promise<T | null> {
+  try {
+    return await apiRequest<T>(path, { method: "PATCH", body: JSON.stringify({ status }) });
+  } catch (caught) {
+    if (!(caught instanceof ApiRequestError) || caught.code !== "availability_warning") throw caught;
+    if (!window.confirm(caught.message)) return null;
+    return apiRequest<T>(path, {
+      method: "PATCH",
+      body: JSON.stringify({ status, override_availability: true }),
+    });
+  }
+}
+
 type AvailabilityRule = {
   weekday: number;
   available: boolean;
@@ -629,9 +644,15 @@ export function ManagerScheduling() {
     setError("");
     setNotice("");
     try {
-      const copied = await apiRequest<Schedule>(`/api/schedules/${schedule.id}/copy-next-week`, {
-        method: "POST",
-      });
+      const path = `/api/schedules/${schedule.id}/copy-next-week`;
+      let copied: Schedule;
+      try {
+        copied = await apiRequest<Schedule>(path, { method: "POST" });
+      } catch (caught) {
+        if (!(caught instanceof ApiRequestError) || caught.code !== "availability_warning") throw caught;
+        if (!window.confirm(caught.message)) return;
+        copied = await apiRequest<Schedule>(`${path}?override_availability=true`, { method: "POST" });
+      }
       const newOpenShifts = copied.shifts.filter((shift) => shift.employee_profile_id === null).length
         - schedule.shifts.filter((shift) => shift.employee_profile_id === null).length;
       setSchedule(copied);
@@ -1438,10 +1459,8 @@ export function ManagerShiftTradeRequests() {
     setWorkingId(request.id);
     setError("");
     try {
-      const updated = await apiRequest<ShiftTrade>(`/api/shift-trades/${request.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status }),
-      });
+      const updated = await reviewWithAvailability<ShiftTrade>(`/api/shift-trades/${request.id}`, status);
+      if (!updated) return;
       setRequests((current) => current.filter((item) => item.id !== updated.id));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not review this shift trade.");
@@ -1496,10 +1515,8 @@ export function ManagerOpenShiftRequests() {
     setWorkingId(request.id);
     setError("");
     try {
-      await apiRequest<OpenShiftRequest>(`/api/open-shift-requests/${request.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status }),
-      });
+      const updated = await reviewWithAvailability<OpenShiftRequest>(`/api/open-shift-requests/${request.id}`, status);
+      if (!updated) return;
       setRequests((current) => current.filter((item) => item.id !== request.id));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not review this open-shift request.");
@@ -2489,7 +2506,7 @@ export function EmployeeShiftTrades() {
 }
 
 export function EmployeeScheduling({ username }: { username: string }) {
-  type EmployeeSection = "schedule" | "open-shifts" | "availability" | "time-off" | "shift-trades";
+  type EmployeeSection = "schedule" | "open-shifts" | "availability" | "time-off" | "shift-trades" | "messages";
   const [section, setSection] = useState<EmployeeSection>("schedule");
   const navigation = [
     { value: "schedule", label: "My shifts" },
@@ -2497,6 +2514,7 @@ export function EmployeeScheduling({ username }: { username: string }) {
     { value: "availability", label: "Availability" },
     { value: "shift-trades", label: "Shift trades" },
     { value: "time-off", label: "Time off" },
+    { value: "messages", label: "Team messages" },
   ] as const;
   return (
     <>
@@ -2518,6 +2536,7 @@ export function EmployeeScheduling({ username }: { username: string }) {
           : section === "open-shifts" ? <EmployeeOpenShifts />
             : section === "availability" ? <EmployeeAvailability />
             : section === "shift-trades" ? <EmployeeShiftTrades />
+            : section === "messages" ? <TeamMessages isManager={false} />
               : <EmployeeTimeOff />}
         </div>
       </main>
