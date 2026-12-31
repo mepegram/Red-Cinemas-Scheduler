@@ -626,6 +626,75 @@ def test_manager_copies_shifts_to_an_empty_next_week(client, db):
     assert copied.json()["shifts"][0]["ends_at"].startswith("2026-01-11T14:00")
 
 
+def test_copy_converts_inactive_staff_shifts_to_open_shifts(client, db):
+    seed_database(db)
+    position = db.query(Position).filter(Position.name == "Concessions").one()
+    former = EmployeeProfile(first_name="Former", last_name="Staff", positions=[position])
+    current = EmployeeProfile(first_name="Current", last_name="Staff", positions=[position])
+    db.add_all([former, current])
+    db.commit()
+    login = client.post("/api/auth/login", json={"username": "manager", "password": "Manager123!"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    source = client.get("/api/schedules?week_start=2026-01-04", headers=headers).json()
+    for employee_id, starts_at, ends_at in (
+        (former.id, "2026-01-04T10:00", "2026-01-04T12:00"),
+        (current.id, "2026-01-04T12:00", "2026-01-04T14:00"),
+        (None, "2026-01-04T14:00", "2026-01-04T16:00"),
+    ):
+        response = client.post(
+            f"/api/schedules/{source['id']}/shifts",
+            headers=headers,
+            json={
+                "employee_profile_id": employee_id,
+                "position_id": position.id,
+                "starts_at": starts_at,
+                "ends_at": ends_at,
+            },
+        )
+        assert response.status_code == 201
+    former.active = False
+    db.commit()
+
+    copied = client.post(f"/api/schedules/{source['id']}/copy-next-week", headers=headers)
+    assert copied.status_code == 200
+    shifts = copied.json()["shifts"]
+    assert len(shifts) == 3
+    assert [shift["employee_profile_id"] for shift in shifts] == [None, current.id, None]
+    assert [shift["starts_at"][:16] for shift in shifts] == [
+        "2026-01-11T10:00", "2026-01-11T12:00", "2026-01-11T14:00",
+    ]
+    assert client.get("/api/schedules?week_start=2026-01-04", headers=headers).json()["shifts"][0]["employee_profile_id"] == former.id
+
+
+def test_copy_refuses_inactive_manager_shift_without_partial_copy(client, db):
+    seed_database(db)
+    position = db.query(Position).filter(Position.name == "Manager").one()
+    former = EmployeeProfile(first_name="Former", last_name="Manager", positions=[position])
+    db.add(former)
+    db.commit()
+    login = client.post("/api/auth/login", json={"username": "manager", "password": "Manager123!"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    source = client.get("/api/schedules?week_start=2026-01-04", headers=headers).json()
+    created = client.post(
+        f"/api/schedules/{source['id']}/shifts",
+        headers=headers,
+        json={
+            "employee_profile_id": former.id,
+            "position_id": position.id,
+            "starts_at": "2026-01-04T10:00",
+            "ends_at": "2026-01-04T12:00",
+        },
+    )
+    assert created.status_code == 201
+    former.active = False
+    db.commit()
+
+    copied = client.post(f"/api/schedules/{source['id']}/copy-next-week", headers=headers)
+    assert copied.status_code == 409
+    assert "Former Manager" in copied.json()["detail"]
+    assert client.get("/api/schedules?week_start=2026-01-11", headers=headers).json()["shifts"] == []
+
+
 def test_copy_schedule_refuses_to_overwrite_an_occupied_next_week(client, db):
     seed_database(db)
     concessions = db.query(Position).filter(Position.name == "Concessions").one()

@@ -624,7 +624,7 @@ export function ManagerScheduling() {
   async function copyToNextWeek() {
     if (!schedule?.shifts.length || schedule.week_start !== weekStart) return;
     const nextWeekStart = addDays(weekStart, 7);
-    if (!window.confirm(`Copy all ${schedule.shifts.length} shifts to ${weekRange(nextWeekStart)}? This only works if next week's schedule is empty.`)) return;
+    if (!window.confirm(`Copy all ${schedule.shifts.length} shifts to ${weekRange(nextWeekStart)}? Staff shifts assigned to inactive employees will become open shifts. This only works if next week's schedule is empty.`)) return;
     setCopyBusy(true);
     setError("");
     setNotice("");
@@ -632,10 +632,12 @@ export function ManagerScheduling() {
       const copied = await apiRequest<Schedule>(`/api/schedules/${schedule.id}/copy-next-week`, {
         method: "POST",
       });
+      const newOpenShifts = copied.shifts.filter((shift) => shift.employee_profile_id === null).length
+        - schedule.shifts.filter((shift) => shift.employee_profile_id === null).length;
       setSchedule(copied);
       setLoading(true);
       setWeekStart(copied.week_start);
-      setNotice(`Copied ${copied.shifts.length} shifts to ${weekRange(copied.week_start)}.`);
+      setNotice(`Copied ${copied.shifts.length} shifts to ${weekRange(copied.week_start)}.${newOpenShifts > 0 ? ` ${newOpenShifts} inactive employee shift${newOpenShifts === 1 ? "" : "s"} became open for reassignment.` : ""}`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not copy this schedule.");
     } finally {

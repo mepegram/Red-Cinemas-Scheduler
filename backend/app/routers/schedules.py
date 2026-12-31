@@ -703,8 +703,19 @@ def copy_schedule_to_next_week(
     try:
         db.flush()
         for source_shift in source_shifts:
+            employee_id = source_shift.employee_profile_id
+            if source_shift.employee is not None and not source_shift.employee.active:
+                if source_shift.position.name.casefold() == "manager":
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Cannot copy {_employee_name(source_shift.employee)}'s manager shift: "
+                            "the employee is inactive. Reassign the shift before copying."
+                        ),
+                    )
+                employee_id = None
             payload = ShiftCreate(
-                employee_profile_id=source_shift.employee_profile_id,
+                employee_profile_id=employee_id,
                 position_id=source_shift.position_id,
                 starts_at=source_shift.starts_at + timedelta(days=7),
                 ends_at=source_shift.ends_at + timedelta(days=7),
