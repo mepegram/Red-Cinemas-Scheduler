@@ -6,6 +6,7 @@ import {
   EmployeeAvailability,
   EmployeeScheduling,
   ManagerCalendarSettings,
+  ManagerAvailabilityRequests,
   ManagerOwnSchedule,
   ManagerOpenShiftRequests,
   ManagerScheduling,
@@ -16,12 +17,13 @@ import { WorkspaceSidebar } from "./WorkspaceSidebar";
 import { TeamMessages } from "./TeamMessages";
 
 type Role = "MANAGER" | "EMPLOYEE";
-type ManagerSection = "schedule" | "my-shifts" | "availability" | "employees" | "checklists" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays" | "messages";
+type ManagerSection = "schedule" | "my-shifts" | "availability" | "availability-requests" | "employees" | "checklists" | "time-off" | "shift-trades" | "open-shifts" | "hours-holidays" | "messages";
 
 const MANAGER_NAVIGATION = [
   { value: "schedule", label: "Schedule" },
   { value: "my-shifts", label: "My shifts" },
   { value: "availability", label: "Availability" },
+  { value: "availability-requests", label: "Availability requests" },
   { value: "employees", label: "Employees" },
   { value: "checklists", label: "Checklists" },
   { value: "hours-holidays", label: "Hours & holidays" },
@@ -360,7 +362,7 @@ function ManagerDashboard({ user }: { user: User }) {
         onSignOut={signOut}
       />
       <main className="min-h-screen bg-neutral-100 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:ml-64 lg:pb-0">
-        <div className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
+        <div className={`mx-auto px-4 py-5 sm:px-6 sm:py-8 ${section === "schedule" ? "w-full" : "max-w-6xl"}`}>
         {section === "schedule" ? <ManagerScheduling />
           : section === "my-shifts" ? (
             <ManagerOwnSchedule
@@ -370,6 +372,7 @@ function ManagerDashboard({ user }: { user: User }) {
             />
           )
           : section === "availability" ? <EmployeeAvailability />
+          : section === "availability-requests" ? <ManagerAvailabilityRequests />
           : section === "checklists" ? <ManagerChecklists />
           : section === "time-off" ? <ManagerTimeOffRequests />
             : section === "hours-holidays" ? <ManagerCalendarSettings />

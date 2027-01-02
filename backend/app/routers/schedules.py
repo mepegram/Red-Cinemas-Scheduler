@@ -1,4 +1,6 @@
 from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_
@@ -8,8 +10,11 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.dependencies import effective_user_role, get_current_user, has_manager_access, require_manager
 from app.calendar_utils import ensure_general_holidays
+from app.schedule_publication import is_manager_position, is_shift_published, published_shift_filter
 from app.models import (
     AvailabilityRule,
+    AvailabilityChange,
+    AvailabilityRequest,
     EmployeeProfile,
     Holiday,
     OperatingHours,
@@ -27,6 +32,9 @@ from app.models import (
 )
 from app.schemas import (
     AvailabilityOut,
+    AvailabilityRequestOut,
+    AvailabilityReview,
+    AvailabilityRuleInput,
     AvailabilityRuleOut,
     AvailabilityUpdate,
     EmployeeScheduleOut,
@@ -205,6 +213,8 @@ def _schedule_out(schedule: Schedule) -> ScheduleOut:
         id=schedule.id,
         week_start=schedule.week_start,
         status=schedule.status.value,
+        manager_published=schedule.status == ScheduleStatus.PUBLISHED or schedule.manager_published,
+        staff_published=schedule.status == ScheduleStatus.PUBLISHED or schedule.staff_published,
         shifts=[_shift_out(shift) for shift in shifts],
     )
 
@@ -237,7 +247,13 @@ def _validate_shift(
     employee = db.get(EmployeeProfile, payload.employee_profile_id)
     if employee is None or not employee.active:
         raise HTTPException(status_code=404, detail="Active employee not found")
-    if not any(position.id == payload.position_id and position.active for position in employee.positions):
+    if payload.override_position and current_shift_id is None and not is_manager_position(position) and any(
+        assigned.active and is_manager_position(assigned) for assigned in employee.positions
+    ):
+        raise HTTPException(status_code=400, detail="Manager shifts and staff shifts must stay with their respective teams")
+    if not any(position.id == payload.position_id and position.active for position in employee.positions) and (
+        not payload.override_position or position.name.casefold() == "manager"
+    ):
         raise HTTPException(
             status_code=400,
             detail="Employee must be assigned to the selected active position",
@@ -438,7 +454,7 @@ def _open_shift_request_out(
 
 def _ensure_published_future_shift(shift: Shift, db: Session) -> Schedule:
     schedule = db.get(Schedule, shift.schedule_id)
-    if schedule is None or schedule.status != ScheduleStatus.PUBLISHED:
+    if schedule is None or not is_shift_published(schedule, shift.position):
         raise HTTPException(status_code=409, detail="Only published shifts can be traded")
     if shift.starts_at <= datetime.now():
         raise HTTPException(status_code=409, detail="Past shifts cannot be traded")
@@ -713,9 +729,9 @@ def copy_schedule_to_next_week(
         raise HTTPException(status_code=400, detail="Add at least one shift before copying this schedule")
 
     next_week_start = source.week_start + timedelta(days=7)
-    target = db.query(Schedule).filter(Schedule.week_start == next_week_start).first()
+    target = db.query(Schedule).filter(Schedule.week_start == next_week_start).with_for_update().first()
     if target is not None:
-        if target.status != ScheduleStatus.DRAFT:
+        if target.status != ScheduleStatus.DRAFT or target.manager_published or target.staff_published:
             raise HTTPException(status_code=409, detail="Next week's schedule is published and cannot be overwritten")
         if target.shifts:
             raise HTTPException(status_code=409, detail="Next week's schedule already has shifts")
@@ -744,6 +760,7 @@ def copy_schedule_to_next_week(
                 starts_at=source_shift.starts_at + timedelta(days=7),
                 ends_at=source_shift.ends_at + timedelta(days=7),
                 override_availability=True,
+                override_position=True,
             )
             employee, warning = _validate_shift(db, target, payload)
             if warning and employee is not None:
@@ -790,11 +807,12 @@ def create_shift(
     db: Session = Depends(get_db),
     _: User = Depends(require_manager),
 ):
-    schedule = db.get(Schedule, schedule_id)
+    schedule = db.query(Schedule).filter(Schedule.id == schedule_id).with_for_update().first()
     if schedule is None:
         raise HTTPException(status_code=404, detail="Schedule not found")
-    if schedule.status != ScheduleStatus.DRAFT:
-        raise HTTPException(status_code=409, detail="Unpublish this schedule before editing it")
+    position = db.get(Position, payload.position_id)
+    if position is not None and is_shift_published(schedule, position):
+        raise HTTPException(status_code=409, detail="Unpublish this part of the schedule before editing it")
 
     employee, _ = _validate_shift(db, schedule, payload)
     shift = Shift(
@@ -818,13 +836,16 @@ def update_shift(
     db: Session = Depends(get_db),
     _: User = Depends(require_manager),
 ):
-    schedule = db.get(Schedule, schedule_id)
+    schedule = db.query(Schedule).filter(Schedule.id == schedule_id).with_for_update().first()
     shift = db.get(Shift, shift_id)
     if schedule is None or shift is None or shift.schedule_id != schedule_id:
         raise HTTPException(status_code=404, detail="Shift not found")
-    if schedule.status != ScheduleStatus.DRAFT:
-        raise HTTPException(status_code=409, detail="Unpublish this schedule before editing it")
+    position = db.get(Position, payload.position_id)
+    if is_shift_published(schedule, shift.position) or (position is not None and is_shift_published(schedule, position)):
+        raise HTTPException(status_code=409, detail="Unpublish this part of the schedule before editing it")
 
+    if payload.employee_profile_id == shift.employee_profile_id and payload.position_id == shift.position_id:
+        payload = payload.model_copy(update={"override_position": True})
     employee, _ = _validate_shift(db, schedule, payload, current_shift_id=shift.id)
     shift.employee = employee
     shift.position_id = payload.position_id
@@ -842,12 +863,12 @@ def delete_shift(
     db: Session = Depends(get_db),
     _: User = Depends(require_manager),
 ):
-    schedule = db.get(Schedule, schedule_id)
+    schedule = db.query(Schedule).filter(Schedule.id == schedule_id).with_for_update().first()
     shift = db.get(Shift, shift_id)
     if schedule is None or shift is None or shift.schedule_id != schedule_id:
         raise HTTPException(status_code=404, detail="Shift not found")
-    if schedule.status != ScheduleStatus.DRAFT:
-        raise HTTPException(status_code=409, detail="Unpublish this schedule before editing it")
+    if is_shift_published(schedule, shift.position):
+        raise HTTPException(status_code=409, detail="Unpublish this part of the schedule before editing it")
     db.delete(shift)
     db.commit()
 
@@ -855,15 +876,23 @@ def delete_shift(
 @router.post("/schedules/{schedule_id}/publish", response_model=ScheduleOut)
 def publish_schedule(
     schedule_id: int,
+    category: Literal["manager", "staff", "both"] = "both",
     db: Session = Depends(get_db),
     _: User = Depends(require_manager),
 ):
-    schedule = db.get(Schedule, schedule_id)
+    schedule = db.query(Schedule).filter(Schedule.id == schedule_id).with_for_update().first()
     if schedule is None:
         raise HTTPException(status_code=404, detail="Schedule not found")
-    if not schedule.shifts:
+    matching = [shift for shift in schedule.shifts if category == "both" or is_manager_position(shift.position) == (category == "manager")]
+    if not matching:
         raise HTTPException(status_code=400, detail="Add at least one shift before publishing")
-    schedule.status = ScheduleStatus.PUBLISHED
+    if schedule.status == ScheduleStatus.PUBLISHED:
+        schedule.manager_published = schedule.staff_published = True
+    if category in ("manager", "both"):
+        schedule.manager_published = True
+    if category in ("staff", "both"):
+        schedule.staff_published = True
+    schedule.status = ScheduleStatus.PUBLISHED if schedule.manager_published and schedule.staff_published else ScheduleStatus.DRAFT
     schedule.published_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(schedule)
@@ -873,14 +902,22 @@ def publish_schedule(
 @router.post("/schedules/{schedule_id}/unpublish", response_model=ScheduleOut)
 def unpublish_schedule(
     schedule_id: int,
+    category: Literal["manager", "staff", "both"] = "both",
     db: Session = Depends(get_db),
     _: User = Depends(require_manager),
 ):
-    schedule = db.get(Schedule, schedule_id)
+    schedule = db.query(Schedule).filter(Schedule.id == schedule_id).with_for_update().first()
     if schedule is None:
         raise HTTPException(status_code=404, detail="Schedule not found")
-    schedule.status = ScheduleStatus.DRAFT
-    schedule.published_at = None
+    if schedule.status == ScheduleStatus.PUBLISHED:
+        schedule.manager_published = schedule.staff_published = True
+    if category in ("manager", "both"):
+        schedule.manager_published = False
+    if category in ("staff", "both"):
+        schedule.staff_published = False
+    schedule.status = ScheduleStatus.PUBLISHED if schedule.manager_published and schedule.staff_published else ScheduleStatus.DRAFT
+    if not schedule.manager_published and not schedule.staff_published:
+        schedule.published_at = None
     db.commit()
     db.refresh(schedule)
     return _schedule_out(schedule)
@@ -903,7 +940,7 @@ def get_open_shifts(
             Shift.employee_profile_id.is_(None),
             Shift.position_id.in_(position_ids),
             Position.name != "Manager",
-            Schedule.status == ScheduleStatus.PUBLISHED,
+            published_shift_filter(),
             Shift.starts_at > datetime.now(),
         )
         .order_by(Shift.starts_at)
@@ -1052,16 +1089,16 @@ def get_employee_schedule(
     employee = _employee_profile(user)
     schedule = db.query(Schedule).filter(
         Schedule.week_start == week_start,
-        Schedule.status == ScheduleStatus.PUBLISHED,
     ).first()
     if schedule is None:
         return EmployeeScheduleOut(week_start=week_start, shifts=[])
 
-    shifts = db.query(Shift).filter(
+    shifts = db.query(Shift).join(Schedule).filter(
         Shift.schedule_id == schedule.id,
         Shift.employee_profile_id == employee.id,
+        published_shift_filter(),
     ).order_by(Shift.starts_at).all()
-    all_shifts = db.query(Shift).filter(Shift.schedule_id == schedule.id).all()
+    all_shifts = db.query(Shift).join(Schedule).filter(Shift.schedule_id == schedule.id, published_shift_filter()).all()
     employee_shifts: list[EmployeeShiftOut] = []
     for shift in shifts:
         coworkers = [
@@ -1102,6 +1139,21 @@ def get_availability(
     return AvailabilityOut(
         configured=len(rules) == 7,
         rules=[AvailabilityRuleOut.model_validate(rule) for rule in rules],
+        pending=db.query(AvailabilityRequest).filter(AvailabilityRequest.employee_profile_id == employee.id).first() is not None,
+    )
+
+
+def _apply_availability(db: Session, employee_id: int, rules: list[AvailabilityRuleInput]) -> None:
+    db.query(AvailabilityRule).filter(AvailabilityRule.employee_profile_id == employee_id).delete()
+    db.add_all(
+        AvailabilityRule(
+            employee_profile_id=employee_id,
+            weekday=rule.weekday,
+            available=rule.available,
+            start_time=rule.start_time if rule.available else None,
+            end_time=rule.end_time if rule.available else None,
+        )
+        for rule in rules
     )
 
 
@@ -1128,19 +1180,53 @@ def update_availability(
                 detail="Available days need both times or no times for open availability",
             )
 
-    db.query(AvailabilityRule).filter(
+    db.query(EmployeeProfile).filter(EmployeeProfile.id == employee.id).with_for_update().one()
+    current = db.query(AvailabilityRule).filter(
         AvailabilityRule.employee_profile_id == employee.id
-    ).delete()
-    db.add_all(
-        AvailabilityRule(
-            employee_profile_id=employee.id,
+    ).order_by(AvailabilityRule.weekday).all()
+    normalized = sorted([
+        AvailabilityRuleInput(
             weekday=rule.weekday,
             available=rule.available,
             start_time=rule.start_time if rule.available else None,
             end_time=rule.end_time if rule.available else None,
         )
         for rule in rules
-    )
+    ], key=lambda rule: rule.weekday)
+    old = [AvailabilityRuleInput.model_validate(rule, from_attributes=True) for rule in current]
+    pending = db.query(AvailabilityRequest).filter(
+        AvailabilityRequest.employee_profile_id == employee.id
+    ).first()
+    if normalized == old:
+        if pending is not None:
+            db.delete(pending)
+            db.commit()
+        return AvailabilityOut(configured=len(current) == 7, rules=old, pending=False)
+
+    now = datetime.now(timezone.utc)
+    local_now = now.astimezone(ZoneInfo("America/New_York"))
+    month_start = datetime(local_now.year, local_now.month, 1, tzinfo=local_now.tzinfo).astimezone(timezone.utc)
+    changes = db.query(AvailabilityChange).filter(
+        AvailabilityChange.employee_profile_id == employee.id,
+        AvailabilityChange.changed_at >= month_start,
+        AvailabilityChange.changed_at <= now,
+    ).count()
+    if len(current) == 7 and changes >= 3:
+        if pending is None:
+            pending = AvailabilityRequest(employee_profile_id=employee.id, rules=[], requested_at=now, version=1)
+            db.add(pending)
+        else:
+            pending.version += 1
+        pending.rules = [rule.model_dump(mode="json") for rule in normalized]
+        pending.requested_at = now
+        db.commit()
+        return AvailabilityOut(configured=True, rules=old, pending=True)
+
+    _apply_availability(db, employee.id, normalized)
+    if len(current) == 7:
+        db.add(AvailabilityChange(employee_profile_id=employee.id, changed_at=now))
+    if pending is not None:
+        db.delete(pending)
     db.commit()
     saved_rules = db.query(AvailabilityRule).filter(
         AvailabilityRule.employee_profile_id == employee.id
@@ -1149,6 +1235,52 @@ def update_availability(
         configured=True,
         rules=[AvailabilityRuleOut.model_validate(rule) for rule in saved_rules],
     )
+
+
+@router.get("/availability-requests", response_model=list[AvailabilityRequestOut])
+def list_availability_requests(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_manager),
+):
+    requests = db.query(AvailabilityRequest).order_by(AvailabilityRequest.requested_at).all()
+    result = []
+    for request in requests:
+        employee = db.get(EmployeeProfile, request.employee_profile_id)
+        result.append(AvailabilityRequestOut(
+            id=request.id,
+            employee_profile_id=employee.id,
+            employee_name=_employee_name(employee),
+            requested_at=request.requested_at,
+            rules=request.rules,
+            version=request.version,
+        ))
+    return result
+
+
+@router.patch("/availability-requests/{employee_id}", status_code=status.HTTP_204_NO_CONTENT)
+def review_availability_request(
+    employee_id: int,
+    payload: AvailabilityReview,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_manager),
+):
+    employee = db.query(EmployeeProfile).filter(EmployeeProfile.id == employee_id).with_for_update().first()
+    if employee is None:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    request = db.query(AvailabilityRequest).filter(
+        AvailabilityRequest.employee_profile_id == employee_id
+    ).with_for_update().first()
+    if request is None:
+        raise HTTPException(status_code=404, detail="Availability request not found")
+    if request.id != payload.request_id or request.version != payload.version:
+        raise HTTPException(status_code=409, detail="The request changed. Reload the page before reviewing it.")
+    if payload.status == "approved":
+        if not employee.active:
+            raise HTTPException(status_code=409, detail="Cannot approve availability for an inactive employee")
+        _apply_availability(db, employee_id, [AvailabilityRuleInput.model_validate(rule) for rule in request.rules])
+        db.add(AvailabilityChange(employee_profile_id=employee_id, changed_at=datetime.now(timezone.utc)))
+    db.delete(request)
+    db.commit()
 
 
 @router.get(
@@ -1171,7 +1303,7 @@ def get_shifts_available_for_trade(
     }
     query = db.query(Shift).join(Schedule).filter(
         Shift.employee_profile_id == employee.id,
-        Schedule.status == ScheduleStatus.PUBLISHED,
+        published_shift_filter(),
         Shift.starts_at > datetime.now(),
     )
     if blocked_shift_ids:
@@ -1217,7 +1349,7 @@ def get_employee_shift_trades(
                 ShiftTradeRequest.requester_employee_profile_id != employee.id,
                 Shift.position_id.in_(position_ids),
                 Shift.starts_at > datetime.now(),
-                Schedule.status == ScheduleStatus.PUBLISHED,
+                published_shift_filter(),
                 EmployeeProfile.active.is_(True),
             )
             .all()

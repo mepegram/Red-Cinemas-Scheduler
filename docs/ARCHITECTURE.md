@@ -49,6 +49,8 @@ SQLAlchemy models are shared by local SQLite and production PostgreSQL. `DATABAS
 | OperatingHoursOverride | Date-specific hours or closure for holidays and special weeks |
 | Holiday | Named date, including generated general holidays and manager-added dates |
 | AvailabilityRule | Employee's recurring weekly available windows; no times means open availability |
+| AvailabilityChange | Applied availability changes after initial setup, used for the monthly approval threshold |
+| AvailabilityRequest | The employee's latest availability change awaiting manager review |
 | TimeOffRequest | Employee date-range request reviewed by a manager |
 | ShiftTradeRequest | Employee shift offer or swap accepted by a coworker and reviewed by a manager |
 | OpenShiftRequest | Employee request for a posted Concessions or Ushers shift, reviewed by a manager |
@@ -73,12 +75,16 @@ The current `Shift` model supports one assigned employee or an open slot. Notifi
 | POST | `/api/schedules/{id}/copy-next-week` | Manager copies a week's shifts into the next week only when that destination is empty |
 | POST | `/api/schedules/{id}/publish` | Manager publishes the weekly schedule |
 | POST | `/api/schedules/{id}/unpublish` | Manager returns a published week to draft |
+| POST | `/api/schedules/{id}/publish?category=manager` or `staff` | Publish manager-position or staff-position shifts independently |
+| POST | `/api/schedules/{id}/unpublish?category=manager` or `staff` | Return only that part of the schedule to draft |
 | GET/PUT | `/api/me/availability` | Employee or linked manager reads or updates recurring availability |
+| GET/PATCH | `/api/availability-requests` and `/api/availability-requests/{employee_id}` | Manager reviews the latest pending availability request |
 | GET | `/api/me/schedule?week_start=YYYY-MM-DD` | Employee or linked manager sees published personal shifts and overlapping coworkers |
 | GET | `/api/calendar?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` | Authenticated users see operating hours and named holidays |
 | GET/PUT | `/api/operating-hours` | Manager reads or updates recurring weekly hours |
 | GET/PUT | `/api/operating-hours/week?week_start=YYYY-MM-DD` | Manager reads or updates date-specific hours for a week |
 | GET/POST/DELETE | `/api/holidays` and `/api/holidays/{id}` | Manager lists, adds, or removes custom holidays |
+| POST | `/api/blackout-dates/batch` | Manager atomically adds multiple blackout dates |
 | GET | `/api/me/open-shifts` | Employee sees future open shifts matching their positions |
 | GET | `/api/me/open-shift-requests` | Employee sees the status of their open-shift requests |
 | POST | `/api/open-shifts/{id}/requests` | Employee requests an open shift |
@@ -89,6 +95,8 @@ The current `Shift` model supports one assigned employee or an open slot. Notifi
 | PATCH | `/api/me/shift-trades/{id}/response` | Coworker accepts or declines a shift request |
 | PATCH | `/api/me/shift-trades/{id}/cancel` | Requester cancels an open shift request |
 | GET/PATCH | `/api/shift-trades` and `/api/shift-trades/{id}` | Manager reviews accepted shift offers and swaps |
+
+Availability change counting begins when the approval migration is applied; earlier changes are not reconstructed. Initial setup and unchanged saves do not count. After three applied changes in an Eastern Time calendar month, further changes await manager approval and the existing rules remain active. Employees can replace or cancel a pending request, and reviews reject stale versions.
 | GET/POST | `/api/time-off` | Employee views requests or submits a request |
 | PATCH | `/api/time-off/{id}` | Manager approves or denies a time-off request |
 

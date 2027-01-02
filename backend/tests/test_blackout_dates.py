@@ -2,6 +2,20 @@ from app.main import seed_database
 from app.models import Position
 
 
+def test_batch_blackouts_are_atomic_and_manager_only(client, db):
+    seed_database(db)
+    token = client.post("/api/auth/login", json={"username": "manager", "password": "Manager123!"}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    payload = {"name": "Opening", "dates": ["2027-05-01", "2027-05-03"]}
+    assert client.post("/api/blackout-dates/batch", json=payload).status_code == 401
+    result = client.post("/api/blackout-dates/batch", headers=headers, json=payload)
+    assert result.status_code == 201
+    assert [item["blackout_date"] for item in result.json()] == payload["dates"]
+    conflict = client.post("/api/blackout-dates/batch", headers=headers, json={"name": "Another", "dates": ["2027-05-02", "2027-05-03"]})
+    assert conflict.status_code == 409
+    assert {item["blackout_date"] for item in client.get("/api/blackout-dates", headers=headers).json()} == set(payload["dates"])
+
+
 def test_manager_blackout_blocks_time_off_and_can_be_removed(client, db):
     seed_database(db)
     manager_login = client.post(

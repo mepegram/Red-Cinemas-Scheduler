@@ -14,6 +14,113 @@ from app.models import (
 from app.security import hash_password
 
 
+def test_availability_fourth_change_waits_for_manager_and_can_be_replaced(client, db):
+    seed_database(db)
+    position = db.query(Position).filter(Position.name == "Ushers").one()
+    employee = EmployeeProfile(first_name="Alex", last_name="Taylor", positions=[position])
+    db.add(User(username="alex", password_hash=hash_password("Employee123!"), role=UserRole.EMPLOYEE, employee_profile=employee))
+    db.commit()
+    manager = client.post("/api/auth/login", json={"username": "manager", "password": "Manager123!"}).json()["access_token"]
+    token = client.post("/api/auth/login", json={"username": "alex", "password": "Employee123!"}).json()["access_token"]
+    manager_headers = {"Authorization": f"Bearer {manager}"}
+    headers = {"Authorization": f"Bearer {token}"}
+
+    def save(available_days):
+        return client.put("/api/me/availability", headers=headers, json={"rules": [
+            {"weekday": day, "available": day in available_days, "start_time": None, "end_time": None}
+            for day in range(7)
+        ]})
+
+    assert not save({0}).json()["pending"]
+    for days in ({0, 1}, {0, 1, 2}, {0, 1, 2, 3}):
+        assert not save(days).json()["pending"]
+    assert not save({0, 1, 2, 3}).json()["pending"]
+    pending = save({4}).json()
+    assert pending["pending"]
+    assert [r["weekday"] for r in pending["rules"] if r["available"]] == [0, 1, 2, 3]
+    assert save({5}).json()["pending"]
+    assert client.get("/api/availability-requests", headers=headers).status_code == 403
+    requests = client.get("/api/availability-requests", headers=manager_headers).json()
+    assert len(requests) == 1
+    assert [r["weekday"] for r in requests[0]["rules"] if r["available"]] == [5]
+    assert client.patch(f"/api/availability-requests/{employee.id}", headers=manager_headers, json={"status": "approved", "request_id": requests[0]["id"], "version": requests[0]["version"] - 1}).status_code == 409
+    assert client.patch(f"/api/availability-requests/{employee.id}", headers=manager_headers, json={"status": "approved", "request_id": requests[0]["id"], "version": requests[0]["version"]}).status_code == 204
+    current = client.get("/api/me/availability", headers=headers).json()
+    assert not current["pending"]
+    assert [r["weekday"] for r in current["rules"] if r["available"]] == [5]
+    assert save({6}).json()["pending"]
+    request = client.get("/api/availability-requests", headers=manager_headers).json()[0]
+    assert client.patch(f"/api/availability-requests/{employee.id}", headers=manager_headers, json={"status": "denied", "request_id": request["id"], "version": request["version"]}).status_code == 204
+    assert [r["weekday"] for r in client.get("/api/me/availability", headers=headers).json()["rules"] if r["available"]] == [5]
+
+
+def test_manager_can_copy_staff_position_to_other_employee_but_not_manager_position(client, db):
+    seed_database(db)
+    concessions = db.query(Position).filter(Position.name == "Concessions").one()
+    usher = db.query(Position).filter(Position.name == "Ushers").one()
+    manager_position = db.query(Position).filter(Position.name == "Manager").one()
+    employee = EmployeeProfile(first_name="Alex", last_name="Taylor", positions=[usher])
+    manager_employee = EmployeeProfile(first_name="Morgan", last_name="Manager", positions=[manager_position])
+    db.add_all([employee, manager_employee])
+    db.commit()
+    token = client.post("/api/auth/login", json={"username": "manager", "password": "Manager123!"}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    schedule = client.get("/api/schedules?week_start=2027-01-03", headers=headers).json()
+    payload = {"employee_profile_id": employee.id, "position_id": concessions.id, "starts_at": "2027-01-04T13:00", "ends_at": "2027-01-04T21:00"}
+    url = f"/api/schedules/{schedule['id']}/shifts"
+    assert client.post(url, headers=headers, json=payload).status_code == 400
+    created = client.post(url, headers=headers, json={**payload, "override_position": True})
+    assert created.status_code == 201
+    assert client.put(f"{url}/{created.json()['id']}", headers=headers, json={**payload, "ends_at": "2027-01-04T20:00"}).status_code == 200
+    assert client.post(url, headers=headers, json={**payload, "position_id": manager_position.id, "override_position": True}).status_code == 400
+    assert client.post(url, headers=headers, json={**payload, "employee_profile_id": manager_employee.id, "override_position": True}).status_code == 400
+
+
+def test_manager_and_staff_schedules_publish_independently(client, db):
+    seed_database(db)
+    manager_position = db.query(Position).filter(Position.name == "Manager").one()
+    staff_position = db.query(Position).filter(Position.name == "Ushers").one()
+    manager_profile = EmployeeProfile(first_name="Morgan", last_name="Manager", positions=[manager_position])
+    staff_profile = EmployeeProfile(first_name="Taylor", last_name="Staff", positions=[staff_position])
+    db.add_all([
+        User(username="morgan", password_hash=hash_password("Employee123!"), role=UserRole.EMPLOYEE, employee_profile=manager_profile),
+        User(username="taylor", password_hash=hash_password("Employee123!"), role=UserRole.EMPLOYEE, employee_profile=staff_profile),
+    ])
+    db.commit()
+    def headers(username, password="Employee123!"):
+        token = client.post("/api/auth/login", json={"username": username, "password": password}).json()["access_token"]
+        return {"Authorization": f"Bearer {token}"}
+    admin = headers("manager", "Manager123!")
+    manager_headers = headers("morgan")
+    staff_headers = headers("taylor")
+    week = "2035-01-07"
+    schedule = client.get(f"/api/schedules?week_start={week}", headers=admin).json()
+    path = f"/api/schedules/{schedule['id']}"
+    def add(employee_id, position_id, day):
+        return client.post(f"{path}/shifts", headers=admin, json={
+            "employee_profile_id": employee_id, "position_id": position_id,
+            "starts_at": f"{day}T13:00", "ends_at": f"{day}T20:00",
+        })
+    manager_shift = add(manager_profile.id, manager_position.id, week).json()
+    staff_shift = add(staff_profile.id, staff_position.id, week).json()
+    result = client.post(f"{path}/publish?category=manager", headers=admin)
+    assert result.status_code == 200
+    assert result.json()["manager_published"] is True
+    assert result.json()["staff_published"] is False
+    assert len(client.get(f"/api/me/schedule?week_start={week}", headers=manager_headers).json()["shifts"]) == 1
+    assert client.get(f"/api/me/schedule?week_start={week}", headers=staff_headers).json()["shifts"] == []
+    assert client.delete(f"{path}/shifts/{manager_shift['id']}", headers=admin).status_code == 409
+    assert add(staff_profile.id, staff_position.id, "2035-01-08").status_code == 201
+    assert client.post(f"{path}/publish?category=staff", headers=admin).status_code == 200
+    assert len(client.get(f"/api/me/schedule?week_start={week}", headers=staff_headers).json()["shifts"]) == 2
+    assert client.delete(f"{path}/shifts/{staff_shift['id']}", headers=admin).status_code == 409
+    assert client.post(f"{path}/unpublish?category=manager", headers=admin).status_code == 200
+    assert client.get(f"/api/me/schedule?week_start={week}", headers=manager_headers).json()["shifts"] == []
+    assert len(client.get(f"/api/me/schedule?week_start={week}", headers=staff_headers).json()["shifts"]) == 2
+    assert client.delete(f"{path}/shifts/{manager_shift['id']}", headers=admin).status_code == 204
+    assert client.delete(f"{path}/shifts/{staff_shift['id']}", headers=admin).status_code == 409
+
+
 def test_manager_builds_publishes_schedule_and_employee_sees_coworkers(client, db):
     seed_database(db)
     position = db.query(Position).filter(Position.name == "Concessions").one()

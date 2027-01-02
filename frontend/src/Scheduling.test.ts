@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { copyShiftToDay } from "./Scheduling";
+import { copyShiftToDay, moveMonth } from "./Scheduling";
 
 describe("copyShiftToDay", () => {
   it("preserves the assigned employee, position and exact times", () => {
@@ -14,6 +14,7 @@ describe("copyShiftToDay", () => {
       starts_at: "2027-01-02T13:15:12",
       ends_at: "2027-01-02T21:15:12",
     });
+
   });
 
   it("keeps an open overnight shift ending the next day", () => {
@@ -29,4 +30,10 @@ describe("copyShiftToDay", () => {
       ends_at: "2026-03-15T01:15:00",
     });
   });
+});
+
+it("navigates through months whose first day is not Sunday", () => {
+  expect(moveMonth("2027-01-31", 1)).toBe("2027-02-01");
+  expect(moveMonth("2027-02-01", 1)).toBe("2027-03-01");
+  expect(moveMonth("2027-01-01", -1)).toBe("2026-12-01");
 });

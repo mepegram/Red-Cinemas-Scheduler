@@ -7,13 +7,13 @@ from sqlalchemy.orm import Session, selectinload
 from app.checklists import CHECKLISTS, position_label
 from app.db import get_db
 from app.dependencies import require_manager
+from app.schedule_publication import published_shift_filter
 from app.models import (
     ChecklistCompletion,
     EmployeeProfile,
     OperatingHours,
     OperatingHoursOverride,
     Schedule,
-    ScheduleStatus,
     Shift,
     User,
     UserRole,
@@ -62,7 +62,7 @@ def _shift_types(db: Session, profile_id: int, service_date: date) -> list[Check
         db.query(Shift)
         .join(Schedule, Shift.schedule_id == Schedule.id)
         .filter(
-            Schedule.status == ScheduleStatus.PUBLISHED,
+            published_shift_filter(),
             Shift.employee_profile_id == profile_id,
             Shift.starts_at >= day_start,
             Shift.starts_at < day_start + timedelta(days=1),

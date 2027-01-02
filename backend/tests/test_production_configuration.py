@@ -32,6 +32,19 @@ from app.security import verify_password
 from scripts.copy_sqlite_to_postgres import copy_data
 
 
+def test_publication_migration_preserves_existing_published_schedules():
+    engine = create_engine("sqlite://")
+    migration = importlib.import_module("migrations.versions.3c492c816a50_separate_schedule_publication")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE schedules (id INTEGER PRIMARY KEY, status VARCHAR NOT NULL)"))
+        conn.execute(text("INSERT INTO schedules (id, status) VALUES (1, 'PUBLISHED'), (2, 'DRAFT')"))
+        with Operations.context(MigrationContext.configure(conn)):
+            migration.upgrade()
+        rows = conn.execute(text("SELECT status, manager_published, staff_published FROM schedules ORDER BY id")).all()
+        assert rows == [("PUBLISHED", 1, 1), ("DRAFT", 0, 0)]
+    engine.dispose()
+
+
 def test_regular_hours_defaults_and_data_migration_preserve_special_dates(db: Session):
     from app.main import seed_reference_data
 

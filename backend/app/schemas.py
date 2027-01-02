@@ -125,6 +125,7 @@ class ShiftCreate(BaseModel):
     starts_at: datetime
     ends_at: datetime
     override_availability: bool = False
+    override_position: bool = False
 
 
 class ShiftOut(BaseModel):
@@ -170,6 +171,8 @@ class ScheduleOut(BaseModel):
     id: int
     week_start: date
     status: str
+    manager_published: bool
+    staff_published: bool
     shifts: list[ShiftOut]
 
 
@@ -287,6 +290,22 @@ class AvailabilityUpdate(BaseModel):
 class AvailabilityOut(BaseModel):
     configured: bool
     rules: list[AvailabilityRuleOut]
+    pending: bool = False
+
+
+class AvailabilityRequestOut(BaseModel):
+    id: int
+    employee_profile_id: int
+    employee_name: str
+    requested_at: datetime
+    rules: list[AvailabilityRuleInput]
+    version: int
+
+
+class AvailabilityReview(BaseModel):
+    status: Literal["approved", "denied"]
+    request_id: int = Field(ge=1)
+    version: int = Field(ge=1)
 
 
 class CoworkerShiftOut(BaseModel):
@@ -317,6 +336,11 @@ class TimeOffCreate(BaseModel):
 
 class BlackoutDateCreate(BaseModel):
     blackout_date: date
+    name: str = Field(min_length=1, max_length=100)
+
+
+class BlackoutDatesCreate(BaseModel):
+    dates: list[date] = Field(min_length=1, max_length=366)
     name: str = Field(min_length=1, max_length=100)
 
 

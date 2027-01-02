@@ -8,8 +8,10 @@ from sqlalchemy import (
     Date,
     DateTime,
     Enum,
+    false,
     ForeignKey,
     Integer,
+    JSON,
     Numeric,
     String,
     Table,
@@ -142,6 +144,8 @@ class Schedule(Base):
     status: Mapped[ScheduleStatus] = mapped_column(
         Enum(ScheduleStatus), default=ScheduleStatus.DRAFT
     )
+    manager_published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    staff_published: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=lambda: datetime.now(timezone.utc)
     )
@@ -284,6 +288,28 @@ class AvailabilityRule(Base):
     end_time: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
 
     employee: Mapped[EmployeeProfile] = relationship(back_populates="availability_rules")
+
+
+class AvailabilityChange(Base):
+    __tablename__ = "availability_changes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    employee_profile_id: Mapped[int] = mapped_column(
+        ForeignKey("employee_profiles.id", ondelete="CASCADE"), index=True
+    )
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AvailabilityRequest(Base):
+    __tablename__ = "availability_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    employee_profile_id: Mapped[int] = mapped_column(
+        ForeignKey("employee_profiles.id", ondelete="CASCADE"), unique=True
+    )
+    rules: Mapped[list[dict]] = mapped_column(JSON)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class TimeOffRequest(Base):
